@@ -15,6 +15,7 @@ SDL_Renderer* renderer = nullptr;
 SDL_Texture* texture = nullptr;
 int sw = 0, sh = 0;
 bool closing = false, wantLook = false, focused = false, videoInit = false;
+bool mouseInside = false, fullWanted = false, stretch = false;
 LTWindowPointMapFn mapper = nullptr;
 
 bool envOn(const char* name) {
@@ -29,23 +30,57 @@ bool initVideo() {
     videoInit = true;
     return true;
 }
+void syncPointer();
 void capture() {
-    if (win) {
-        SDL_bool on = (wantLook && focused) ? SDL_TRUE : SDL_FALSE;
-        if (SDL_SetRelativeMouseMode(on) != 0 && on)
-            std::fprintf(stderr,"[SDL] mouse capture: %s\n",SDL_GetError());
-        SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE);
+    if (!win) return;
+    const SDL_bool on = (wantLook && focused) ? SDL_TRUE : SDL_FALSE;
+    const bool changed = SDL_GetRelativeMouseMode() != on;
+    if (changed && SDL_SetRelativeMouseMode(on) != 0 && on)
+        std::fprintf(stderr,"[SDL] mouse capture: %s\n",SDL_GetError());
+    // NOLF paints its own menu cursor. Do not also draw the SDL/OS cursor.
+    const bool hide = focused && (mouseInside || SDL_GetRelativeMouseMode());
+    SDL_ShowCursor(hide ? SDL_DISABLE : SDL_ENABLE);
+    if (changed && !on) syncPointer();
+}
+void logWindow() {
+    int w=0,h=0,rw=0,rh=0;
+    SDL_GetWindowSize(win,&w,&h);
+    if (renderer) SDL_GetRendererOutputSize(renderer,&rw,&rh);
+    std::printf("[SDL] video=%s window=%dx%d output=%dx%d game=%dx%d fullscreen=%s%s\n",
+                SDL_GetCurrentVideoDriver(),w,h,rw,rh,sw,sh,
+                SDL_GetWindowFlags(win)&SDL_WINDOW_FULLSCREEN ? "yes" : "no",
+                fullWanted && !(SDL_GetWindowFlags(win)&SDL_WINDOW_FULLSCREEN) ? " (requested)" : "");
+    std::fflush(stdout);
+}
+void setFullscreen(bool on) {
+    fullWanted=on;
+    if (SDL_SetWindowFullscreen(win,on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0) {
+        std::fprintf(stderr,"[SDL] fullscreen: %s; %s\n",SDL_GetError(),
+                     on ? "trying a maximized borderless window" : "could not exit fullscreen");
+        if (on) {
+            SDL_SetWindowBordered(win,SDL_FALSE);
+            SDL_MaximizeWindow(win);
+        } else {
+            fullWanted=(SDL_GetWindowFlags(win)&SDL_WINDOW_FULLSCREEN)!=0;
+        }
     }
+    if (!fullWanted) {
+        SDL_SetWindowBordered(win,SDL_TRUE);
+        SDL_RestoreWindow(win);
+        SDL_SetWindowSize(win,sw,sh);
+    }
+    logWindow();
+    syncPointer();
 }
 SDL_Rect viewport(int w, int h) {
-    if (sw <= 0 || sh <= 0 || w <= 0 || h <= 0) return {0,0,w,h};
+    if (stretch || sw <= 0 || sh <= 0 || w <= 0 || h <= 0) return {0,0,w,h};
     int dw = w, dh = int((long long)w * sh / sw);
     if (dh > h) { dh = h; dw = int((long long)h * sw / sh); }
     return {(w-dw)/2,(h-dh)/2,dw,dh};
 }
 void point(int x,int y,int& gx,int& gy) {
     int w=1,h=1; SDL_GetWindowSize(win,&w,&h);
-    if (mapper) {
+    if (mapper && renderer) {
         int rw=w,rh=h;
         SDL_GetRendererOutputSize(renderer,&rw,&rh);
         if (w>0 && h>0 && mapper(float(x)*rw/w,float(y)*rh/h,&gx,&gy)) return;
@@ -53,6 +88,17 @@ void point(int x,int y,int& gx,int& gy) {
     SDL_Rect v=viewport(w,h);
     gx=std::clamp(int((long long)(x-v.x)*sw/std::max(1,v.w)),0,std::max(0,sw-1));
     gy=std::clamp(int((long long)(y-v.y)*sh/std::max(1,v.h)),0,std::max(0,sh-1));
+}
+// Update the game cursor even if the user has not moved the mouse since
+// opening, refocusing, leaving mouse-look or resizing the window.
+void syncPointer() {
+    if (!win || !focused || !mouseInside || SDL_GetRelativeMouseMode()) return;
+    int x=0,y=0;
+    SDL_GetMouseState(&x,&y);
+    LTInputEvent e{};
+    e.m_Kind=LTInputEvent::kMouseMove;
+    point(x,y,e.m_X,e.m_Y);
+    LTInput_Push(e);
 }
 int vk(SDL_Scancode s) {
     if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) return 'A'+s-SDL_SCANCODE_A;
@@ -131,8 +177,8 @@ bool LTWindow_Open(int w,int h,const char* title) {
     if (win) return true;
     if (!LTWindow_Wanted() || w<=0 || h<=0 || !initVideo()) return false;
     closing=false; sw=w; sh=h;
-    Uint32 flags=SDL_WINDOW_RESIZABLE;
-    if (envOn("LT_FULLSCREEN")) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    stretch=envOn("LT_STRETCH");
+    Uint32 flags=SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
     win=SDL_CreateWindow(title,SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,w,h,flags);
     if (!win) { std::fprintf(stderr,"[SDL] window: %s\n",SDL_GetError()); return false; }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
@@ -147,7 +193,11 @@ bool LTWindow_Open(int w,int h,const char* title) {
         std::printf("[SDL] framebuffer presenter: %s (3D software)\n",inf.name);
     SDL_StartTextInput();
     focused=(SDL_GetWindowFlags(win)&SDL_WINDOW_INPUT_FOCUS)!=0;
+    mouseInside=SDL_GetMouseFocus()==win;
+    if (envOn("LT_FULLSCREEN")) setFullscreen(true);
+    else logWindow();
     capture();
+    syncPointer();
     return true;
 }
 void LTWindow_Present(const unsigned char* rgba,int w,int h) {
@@ -158,6 +208,7 @@ void LTWindow_Present(const unsigned char* rgba,int w,int h) {
         sw=w; sh=h;
         if (!texture) { std::fprintf(stderr,"[SDL] texture: %s\n",SDL_GetError()); return; }
         SDL_SetTextureBlendMode(texture,SDL_BLENDMODE_NONE);
+        syncPointer();
     }
     if (SDL_UpdateTexture(texture,nullptr,rgba,w*4)!=0) return;
     int rw=w,rh=h; SDL_GetRendererOutputSize(renderer,&rw,&rh);
@@ -179,13 +230,19 @@ void LTWindow_PumpEvents() {
             if (s.window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
                 focused=false; capture(); e.m_Kind=LTInputEvent::kFocusLost; LTInput_Push(e);
             }
-            if (s.window.event==SDL_WINDOWEVENT_FOCUS_GAINED) { focused=true; capture(); }
+            if (s.window.event==SDL_WINDOWEVENT_FOCUS_GAINED) {
+                focused=true; mouseInside=SDL_GetMouseFocus()==win; capture(); syncPointer();
+            }
+            if (s.window.event==SDL_WINDOWEVENT_ENTER) {
+                mouseInside=true; capture(); syncPointer();
+            }
+            if (s.window.event==SDL_WINDOWEVENT_LEAVE) { mouseInside=false; capture(); }
+            if (s.window.event==SDL_WINDOWEVENT_SIZE_CHANGED) { logWindow(); syncPointer(); }
             break;
         case SDL_KEYDOWN: case SDL_KEYUP:
             if (s.type==SDL_KEYDOWN && !s.key.repeat &&
                 s.key.keysym.scancode==SDL_SCANCODE_RETURN && (s.key.keysym.mod & KMOD_ALT)) {
-                if (SDL_SetWindowFullscreen(win,LTWindow_IsFullScreen()?0:SDL_WINDOW_FULLSCREEN_DESKTOP))
-                    std::fprintf(stderr,"[SDL] fullscreen: %s\n",SDL_GetError());
+                setFullscreen(!LTWindow_IsFullScreen());
                 break;
             }
             e.m_Kind=s.type==SDL_KEYDOWN?LTInputEvent::kKeyDown:LTInputEvent::kKeyUp;
@@ -203,13 +260,20 @@ void LTWindow_PumpEvents() {
         case SDL_MOUSEMOTION:
             e.m_Kind=LTInputEvent::kMouseMove;
             point(s.motion.x,s.motion.y,e.m_X,e.m_Y);
-            e.m_DX=s.motion.xrel; e.m_DY=s.motion.yrel; LTInput_Push(e); break;
+            if (SDL_GetRelativeMouseMode()) { e.m_DX=s.motion.xrel; e.m_DY=s.motion.yrel; }
+            LTInput_Push(e); break;
         case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
             if (s.button.button==SDL_BUTTON_LEFT) e.m_Button=0;
             else if (s.button.button==SDL_BUTTON_RIGHT) e.m_Button=1;
             else if (s.button.button==SDL_BUTTON_MIDDLE) e.m_Button=2;
             else break;
             point(s.button.x,s.button.y,e.m_X,e.m_Y);
+            if (!SDL_GetRelativeMouseMode()) {
+                LTInputEvent move{};
+                move.m_Kind=LTInputEvent::kMouseMove;
+                move.m_X=e.m_X; move.m_Y=e.m_Y;
+                LTInput_Push(move);
+            }
             if (s.type==SDL_MOUSEBUTTONUP) e.m_Kind=LTInputEvent::kMouseUp;
             else e.m_Kind=s.button.clicks>=2?LTInputEvent::kMouseDblClick:LTInputEvent::kMouseDown;
             LTInput_Push(e); break;
@@ -229,7 +293,7 @@ void LTWindow_RequestClose() { closing=true; }
 extern "C" void NOLF1_RequestQuit() { LTWindow_RequestClose(); }
 void* LTWindow_GetContentView() { return nullptr; }
 void LTWindow_SetTitle(const char* text) { if (win) SDL_SetWindowTitle(win,text); }
-void LTWindow_SetMouseLook(bool on) { wantLook=on; capture(); }
+void LTWindow_SetMouseLook(bool on) { if (wantLook!=on) { wantLook=on; capture(); } }
 bool LTWindow_GetMouseLook() { return wantLook; }
 bool LTWindow_ScreenSize(int* w,int* h) {
     if (!LTWindow_Wanted() || !initVideo()) return false;
@@ -245,17 +309,18 @@ void LTWindow_SetPointMapper(LTWindowPointMapFn fn) { mapper=fn; }
 void LTWindow_SetContentSize(int w,int h) {
     if (win && !LTWindow_IsFullScreen() && w>0 && h>0) SDL_SetWindowSize(win,w,h);
 }
-bool LTWindow_IsFullScreen() { return win && (SDL_GetWindowFlags(win)&SDL_WINDOW_FULLSCREEN); }
+bool LTWindow_IsFullScreen() { return win && (fullWanted || (SDL_GetWindowFlags(win)&SDL_WINDOW_FULLSCREEN)); }
 // Host already has a sleep-based real-time fallback. No competing vsync wait.
 bool LTWindow_WaitForRefresh() { return false; }
 double LTWindow_RefreshInterval() { return 0.0; }
 void LTWindow_Close() {
-    wantLook=false; capture();
+    wantLook=false; focused=false; mouseInside=false; capture();
+    if (win) SDL_ShowCursor(SDL_ENABLE);
     if (win) SDL_StopTextInput();
     if(texture) SDL_DestroyTexture(texture);
     if(renderer) SDL_DestroyRenderer(renderer);
     if(win) SDL_DestroyWindow(win);
     texture=nullptr; renderer=nullptr; win=nullptr;
     if(videoInit) SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    videoInit=false; sw=sh=0;
+    videoInit=false; fullWanted=false; sw=sh=0;
 }

@@ -4214,10 +4214,16 @@ void CInterfaceMgr::UseCursor(LTBOOL bUseCursor)
 	{
         g_pLTClient->RunConsoleString("CursorCenter 0");
 
+#ifdef __linux__
+        // CM_Hardware tells the Linux host to release relative mouse look.
+        // The game still paints its software cursor in UpdateCursor.
+        g_pLTClient->Cursor()->SetCursorMode(CM_Hardware);
+#else
 		if (m_bUseHardwareCursor)
 		{
 			g_pLTClient->Cursor()->SetCursorMode(CM_Hardware);
 		}
+#endif
 	}
 	else
 	{
@@ -4229,6 +4235,12 @@ void CInterfaceMgr::UseCursor(LTBOOL bUseCursor)
 
 void CInterfaceMgr::UseHardwareCursor(LTBOOL bUseHardwareCursor)
 {
+#ifdef __linux__
+    (void)bUseHardwareCursor;
+    m_bUseHardwareCursor = LTFALSE;
+    if (m_bUseCursor) g_pLTClient->Cursor()->SetCursorMode(CM_Hardware);
+    return;
+#endif
 	m_bUseHardwareCursor = bUseHardwareCursor;
 	if (m_bUseHardwareCursor)
 	{
@@ -5241,7 +5253,11 @@ void CInterfaceMgr::ShowDemoScreens(LTBOOL bQuit)
 
 void CInterfaceMgr::UpdateCursor()
 {
+#ifdef __linux__
+    LTBOOL bHWC = LTFALSE;
+#else
 	LTBOOL bHWC = (GetConsoleInt("HardwareCursor",0) > 0 && GetConsoleInt("DisableHardwareCursor",0) == 0);
+#endif
 	if (bHWC != m_bUseHardwareCursor)
 		UseHardwareCursor(bHWC);
 	if (m_bUseCursor && !m_bUseHardwareCursor)

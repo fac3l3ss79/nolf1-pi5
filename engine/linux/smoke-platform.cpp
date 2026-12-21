@@ -22,6 +22,14 @@ int main(int argc,char** argv) {
     LTWindow_PumpEvents();
     events.clear();
     SDL_Event e{};
+    e.type=SDL_WINDOWEVENT; e.window.event=SDL_WINDOWEVENT_FOCUS_GAINED;
+    assert(SDL_PushEvent(&e)==1);
+    e.window.event=SDL_WINDOWEVENT_ENTER;
+    assert(SDL_PushEvent(&e)==1);
+    LTWindow_PumpEvents();
+    assert(SDL_ShowCursor(SDL_QUERY)==SDL_DISABLE); // only the game cursor
+    events.clear();
+    e={};
     e.type=SDL_KEYDOWN; e.key.keysym.scancode=SDL_SCANCODE_W;
     assert(SDL_PushEvent(&e)==1);
     e.type=SDL_KEYUP; assert(SDL_PushEvent(&e)==1);
@@ -39,7 +47,24 @@ int main(int argc,char** argv) {
         lost|=v.m_Kind==LTInputEvent::kFocusLost;
     }
     assert(down&&up&&click&&lost);
+    assert(SDL_ShowCursor(SDL_QUERY)==SDL_ENABLE);
+    // Fullscreen is independent of the internal framebuffer resolution.
+    e={}; e.type=SDL_KEYDOWN; e.key.keysym.scancode=SDL_SCANCODE_RETURN;
+    e.key.keysym.mod=KMOD_ALT;
+    assert(SDL_PushEvent(&e)==1);
+    LTWindow_PumpEvents();
+    assert(LTWindow_IsFullScreen());
+    LTWindow_SetContentSize(320,240);
+    assert(LTWindow_IsFullScreen());
+    assert(SDL_PushEvent(&e)==1);
+    LTWindow_PumpEvents();
+    assert(!LTWindow_IsFullScreen());
     LTWindow_RequestClose(); assert(LTWindow_ShouldClose());
+    LTWindow_Close();
+    SDL_setenv("LT_FULLSCREEN","1",1);
+    assert(LTWindow_Open(640,480,"NOLF1 fullscreen startup smoke"));
+    assert(LTWindow_IsFullScreen());
+    LTWindow_Present(rgba.data(),640,480);
     LTWindow_Close();
     assert(!LTMetal_Available());
     std::ifstream file(argv[1],std::ios::binary);

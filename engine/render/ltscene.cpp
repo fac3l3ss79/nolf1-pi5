@@ -4233,8 +4233,6 @@ static LTRESULT SC_RenderCamera(HLOCALOBJ hCamera)
     // across frames, because a per-frame allocation of a 640x480 float buffer
     // is 1.2 MB of churn for nothing.
     static std::vector<float> s_Depth;
-    const size_t nPix = (size_t)dest.m_Width * (size_t)dest.m_Height;
-    if (s_Depth.size() != nPix) s_Depth.assign(nPix, 0.0f);
 
     s_bHaveCam = true;
     for (int k = 0; k < 3; ++k) s_CamPos[k] = pCam->m_Pos[k];
@@ -4317,10 +4315,44 @@ static LTRESULT SC_RenderCamera(HLOCALOBJ hCamera)
         }
     }
 
+    // Lower only the software 3D resolution, not the game's screen surface:
+    // menus, subtitles, crosshair, cursor and HUD retain their normal layout.
+    // 0.75 means 480x360 for a 640x480 screen (56% of the original pixels).
+    static const float renderScale = [] {
+        const char* p = getenv("LT_RENDER_SCALE");
+        if (!p) return 1.0f;
+        char* end = nullptr;
+        const float k = strtof(p, &end);
+        if (end == p || *end != '\0' || !std::isfinite(k) || k < 0.5f || k > 1.0f) {
+            fprintf(stderr, "[LT3D] ignoring invalid LT_RENDER_SCALE=%s (0.5..1)\n", p);
+            return 1.0f;
+        }
+        return k;
+    }();
+    LT2DSurf scene = dest;
+    static std::vector<unsigned char> s_ScaledColor;
+    if (renderScale < 1.0f)
+    {
+        scene.m_Width = std::max(1, (int)std::lround(dest.m_Width * renderScale));
+        scene.m_Height = std::max(1, (int)std::lround(dest.m_Height * renderScale));
+        s_ScaledColor.resize((size_t)scene.m_Width * scene.m_Height * 4);
+        scene.m_pRGBA = s_ScaledColor.data();
+        static int lastW = 0, lastH = 0;
+        if (lastW != scene.m_Width || lastH != scene.m_Height) {
+            printf("[LT3D] software render scale %.2f: %dx%d 3D -> %dx%d UI\n",
+                   renderScale, scene.m_Width, scene.m_Height, dest.m_Width, dest.m_Height);
+            fflush(stdout);
+            lastW = scene.m_Width; lastH = scene.m_Height;
+        }
+    }
+    const size_t nPix = (size_t)scene.m_Width * scene.m_Height;
+    if (s_Depth.size() != nPix) s_Depth.assign(nPix, 0.0f);
     CLTWorldScene::Stats st =
-        pWorld->Render(dest.m_pRGBA, &s_Depth[0], dest.m_Width, dest.m_Height,
+        pWorld->Render(scene.m_pRGBA, s_Depth.data(), scene.m_Width, scene.m_Height,
                        eye, at, fFovY, s_pXform, pViewObjs);
-    LTScene_ApplyLightScale(dest, hCamera);
+    LTScene_ApplyLightScale(scene, hCamera);
+    if (scene.m_pRGBA != dest.m_pRGBA)
+        LT2D::Scale(dest, nullptr, scene, nullptr, false, 0, 1.0f);
     g_fRenderCameraMs += std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - tR0).count();
     ++g_nRenderCameraCalls;

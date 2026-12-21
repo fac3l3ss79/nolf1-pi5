@@ -15,6 +15,8 @@
 #include <stdio.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
+#include <limits>
 
 namespace
 {
@@ -55,6 +57,23 @@ namespace
     const float kNearEpsilon = 1e-5f;
 
     inline float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+    // Nearest mip levels change at rho2 = 2, 8, 32, ... . For a positive
+    // IEEE-754 float above 1, the unbiased binary exponent gives exactly
+    // these thresholds without evaluating a logarithm for every fragment.
+    // Opt in on the Pi; leave the reference path untouched otherwise.
+    inline int NearestMipFast(float rho2)
+    {
+        if constexpr (sizeof(float) == sizeof(uint32_t) &&
+                      std::numeric_limits<float>::is_iec559)
+        {
+            uint32_t bits;
+            std::memcpy(&bits, &rho2, sizeof(bits));
+            return (((bits >> 23) & 255) - 126) / 2;
+        }
+        else
+            return (int)(0.5f * std::log(rho2) * 1.4426950408889634f + 0.5f);
+    }
 
     LT3DVert LerpVert(const LT3DVert& a, const LT3DVert& b, float t)
     {
@@ -361,6 +380,10 @@ namespace
         // fine LOD and alias exactly where aliasing is worst, which is the
         // corridor floor that prompted this.
         const bool bMip = (pTex && pTex->m_nMips > 1 && pTex->m_pMipRGBA[0] != 0);
+        static const bool bFastMip = [] {
+            const char* p = getenv("LT_FASTMIP");
+            return p && *p && std::strcmp(p,"0") != 0;
+        }();
         float dNu_dx = 0, dNv_dx = 0, dD_dx = 0;
         float dNu_dy = 0, dNv_dy = 0, dD_dy = 0;
         if (bMip)
@@ -581,7 +604,8 @@ namespace
                             // than a close one.
                             if (!t.m_bTrilinear)
                             {
-                                nLod = (int)(0.5f * std::log(rho2) * 1.4426950408889634f + 0.5f);
+                                nLod = bFastMip ? NearestMipFast(rho2)
+                                    : (int)(0.5f * std::log(rho2) * 1.4426950408889634f + 0.5f);
                                 if (nLod >= pTex->m_nMips) nLod = pTex->m_nMips - 1;
                                 if (nLod < 0) nLod = 0;
                             }

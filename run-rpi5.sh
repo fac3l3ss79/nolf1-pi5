@@ -26,6 +26,14 @@ export LT_WINDOW=1 LT_REALTIME=1 LT_SOFTWARE=1
 unset LT_METAL
 export LT_SCREEN="${LT_SCREEN:-640x480}"
 export LT_FULLSCREEN="${LT_FULLSCREEN:-1}"
+# Desktop fullscreen scales the small internal framebuffer. Keep bilinear
+# filtering, but avoid the costly additional samples of 4x aniso/trilinear.
+if [[ "${NOLF_QUALITY:-balanced}" != high ]]; then
+    export LT_ANISO="${LT_ANISO:-1}"
+    export LT_NOTRILINEAR="${LT_NOTRILINEAR:-1}"
+    export LT_FASTMIP="${LT_FASTMIP:-1}"
+    export LT_RENDER_SCALE="${LT_RENDER_SCALE:-0.75}"
+fi
 # Keep the server module beside the selected executable.
 export NOLF_SERVER="${NOLF_SERVER:-$(dirname "$BIN")/libnolfobject.so}"
 [[ -f "$NOLF_SERVER" ]] || { echo "Missing native server module: $NOLF_SERVER" >&2; exit 1; }
