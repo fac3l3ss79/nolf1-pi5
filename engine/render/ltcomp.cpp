@@ -120,12 +120,15 @@ bool LTComp_Wanted()
     bool b = false;
     if (pComp && pComp[0] == '0')
     {
-        printf("[COMP] LT_COMPOSITOR=0 -- old path: 3D read back, CoreGraphics present\n");
+        printf("[COMP] LT_COMPOSITOR=0 -- old path: 3D read back, platform present\n");
         fflush(stdout);
     }
     else if (!getenv("LT_SOFTWARE"))
     {
         const char* pMetal = getenv("LT_METAL");
+#ifdef __linux__
+        if (const char* p = getenv("LT_GLES")) pMetal = p;
+#endif
         const bool bWindow = LTWindow_Wanted();
         const bool bMetal  = pMetal ? EnvOn(pMetal) : bWindow;
         // A window: the game (the server host is on -- walk mode has neither

@@ -8,10 +8,13 @@
 #include "ltwindow.h"
 #include "ltinput.h"
 #include "windows.h"
+#include "ltgles.h"
+#include "ltmetal.h"
 
 namespace {
 SDL_Window* win = nullptr;
 SDL_Renderer* renderer = nullptr;
+SDL_GLContext glContext = nullptr;
 SDL_Texture* texture = nullptr;
 int sw = 0, sh = 0;
 bool closing = false, wantLook = false, focused = false, videoInit = false;
@@ -45,7 +48,8 @@ void capture() {
 void logWindow() {
     int w=0,h=0,rw=0,rh=0;
     SDL_GetWindowSize(win,&w,&h);
-    if (renderer) SDL_GetRendererOutputSize(renderer,&rw,&rh);
+    if (glContext) LTGLES_OutputSize(&rw,&rh);
+    else if (renderer) SDL_GetRendererOutputSize(renderer,&rw,&rh);
     std::printf("[SDL] video=%s window=%dx%d output=%dx%d game=%dx%d fullscreen=%s%s\n",
                 SDL_GetCurrentVideoDriver(),w,h,rw,rh,sw,sh,
                 SDL_GetWindowFlags(win)&SDL_WINDOW_FULLSCREEN ? "yes" : "no",
@@ -80,9 +84,10 @@ SDL_Rect viewport(int w, int h) {
 }
 void point(int x,int y,int& gx,int& gy) {
     int w=1,h=1; SDL_GetWindowSize(win,&w,&h);
-    if (mapper && renderer) {
+    if (mapper && (renderer || glContext)) {
         int rw=w,rh=h;
-        SDL_GetRendererOutputSize(renderer,&rw,&rh);
+        if (glContext) LTGLES_OutputSize(&rw,&rh);
+        else SDL_GetRendererOutputSize(renderer,&rw,&rh);
         if (w>0 && h>0 && mapper(float(x)*rw/w,float(y)*rh/h,&gx,&gy)) return;
     }
     SDL_Rect v=viewport(w,h);
@@ -179,18 +184,46 @@ bool LTWindow_Open(int w,int h,const char* title) {
     closing=false; sw=w; sh=h;
     stretch=envOn("LT_STRETCH");
     Uint32 flags=SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-    win=SDL_CreateWindow(title,SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,w,h,flags);
-    if (!win) { std::fprintf(stderr,"[SDL] window: %s\n",SDL_GetError()); return false; }
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
-    renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED);
-    if (!renderer) renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_SOFTWARE);
-    if (!renderer) {
-        std::fprintf(stderr,"[SDL] renderer: %s\n",SDL_GetError());
-        LTWindow_Close(); return false;
+    if (LTGLES_Wanted()) {
+        // SDL owns the EGL window/context. Do not mix SDL_Renderer and a
+        // raw GLES context on the same window.
+        SDL_GL_ResetAttributes();
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_ES);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,1);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);
+        SDL_GL_SetAttribute(SDL_GL_RED_SIZE,8);
+        SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,8);
+        SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,8);
+        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE,8);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,0); // scene FBO owns depth
+        win=SDL_CreateWindow(title,SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,w,h,flags|SDL_WINDOW_OPENGL);
+        if (win) glContext=SDL_GL_CreateContext(win);
+        if (!glContext || !LTGLES_Init()) {
+            std::fprintf(stderr,"[GLES] unavailable (%s; %s) -- trying SDL software path\n",
+                         SDL_GetError(),LTMetal_LastError());
+            if (glContext) { LTMetal_Shutdown(); SDL_GL_DeleteContext(glContext); glContext=nullptr; }
+            if (win) SDL_DestroyWindow(win);
+            win=nullptr;
+        } else {
+            // The host's existing pacing handles the 60 FPS limit.
+            SDL_GL_SetSwapInterval(envOn("LT_GLES_VSYNC")?1:0);
+        }
     }
-    SDL_RendererInfo inf{};
-    if (!SDL_GetRendererInfo(renderer,&inf))
-        std::printf("[SDL] framebuffer presenter: %s (3D software)\n",inf.name);
+    if (!win) {
+        win=SDL_CreateWindow(title,SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,w,h,flags);
+        if (!win) { std::fprintf(stderr,"[SDL] window: %s\n",SDL_GetError()); return false; }
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
+        renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED);
+        if (!renderer) renderer=SDL_CreateRenderer(win,-1,SDL_RENDERER_SOFTWARE);
+        if (!renderer) {
+            std::fprintf(stderr,"[SDL] renderer: %s\n",SDL_GetError());
+            LTWindow_Close(); return false;
+        }
+        SDL_RendererInfo inf{};
+        if (!SDL_GetRendererInfo(renderer,&inf))
+            std::printf("[SDL] framebuffer presenter: %s (3D software)\n",inf.name);
+    }
     SDL_StartTextInput();
     focused=(SDL_GetWindowFlags(win)&SDL_WINDOW_INPUT_FOCUS)!=0;
     mouseInside=SDL_GetMouseFocus()==win;
@@ -201,7 +234,16 @@ bool LTWindow_Open(int w,int h,const char* title) {
     return true;
 }
 void LTWindow_Present(const unsigned char* rgba,int w,int h) {
-    if (!renderer || !rgba || w<=0 || h<=0) return;
+    if (!rgba || w<=0 || h<=0) return;
+    if (glContext) {
+        if (sw!=w || sh!=h) { sw=w; sh=h; syncPointer(); }
+        int rw=0,rh=0;
+        if (!LTGLES_OutputSize(&rw,&rh)) return;
+        SDL_Rect dst=viewport(rw,rh);
+        LTGLES_PresentRGBA(rgba,w,h,dst.x,dst.y,dst.w,dst.h);
+        return;
+    }
+    if (!renderer) return;
     if (!texture || sw!=w || sh!=h) {
         if (texture) SDL_DestroyTexture(texture);
         texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,w,h);
@@ -319,6 +361,7 @@ void LTWindow_Close() {
     if (win) SDL_StopTextInput();
     if(texture) SDL_DestroyTexture(texture);
     if(renderer) SDL_DestroyRenderer(renderer);
+    if(glContext) { LTMetal_Shutdown(); SDL_GL_DeleteContext(glContext); glContext=nullptr; }
     if(win) SDL_DestroyWindow(win);
     texture=nullptr; renderer=nullptr; win=nullptr;
     if(videoInit) SDL_QuitSubSystem(SDL_INIT_VIDEO);

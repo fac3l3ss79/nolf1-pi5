@@ -11,8 +11,8 @@ JOBS="${JOBS:-4}"
 CXX="${CXX:-clang++}"
 CC="${CC:-clang}"
 # Use pkg-config on Bookworm, or explicit overrides for cross-build/sysroot.
-SDL_CFLAGS="${NOLF_SDL_CFLAGS:-$(pkg-config --cflags sdl2 libmpg123)}"
-SDL_LIBS="${NOLF_SDL_LIBS:-$(pkg-config --libs sdl2 libmpg123)}"
+SDL_CFLAGS="${NOLF_SDL_CFLAGS:-$(pkg-config --cflags sdl2 libmpg123 glesv2)}"
+SDL_LIBS="${NOLF_SDL_LIBS:-$(pkg-config --libs sdl2 libmpg123 glesv2)}"
 while [ $# -gt 0 ]; do
     case "$1" in
         clean) [[ "$O" == "$R/build-linux/obj" ]] || { echo "For custom NOLF_OBJ, remove its contents manually" >&2; exit 2; }; rm -rf "$O"; echo "cleaned $O"; shift ;;
@@ -23,7 +23,7 @@ done
 
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "invalid job count" >&2; exit 2; }
 command -v "$CXX" >/dev/null && command -v "$CC" >/dev/null || { echo "Install clang first" >&2; exit 1; }
-[[ -n "$SDL_LIBS" ]] || { echo "Install libsdl2-dev libmpg123-dev and pkg-config" >&2; exit 1; }
+[[ -n "$SDL_LIBS" ]] || { echo "Install libsdl2-dev libmpg123-dev libgles-dev and pkg-config" >&2; exit 1; }
 mkdir -p "$(dirname "$OUT")" "$(dirname "$SERVER_OUT")"
 # Paths are kept simple because the upstream flags are shell-word lists.
 case "$R $O $OUT $SERVER_OUT" in *$'\t'*|*$'\n'*) echo "Whitespace in paths is unsupported" >&2; exit 2;; esac
@@ -155,11 +155,11 @@ for pat in "$R/engine/kernel/*/*.cpp" "$R/engine/render/*.cpp" \
     fi
 done
 
-# Linux replacements: SDL2 desktop and audio, libmpg123 RIFF/MP3.
-# The complete CPU rasterizer remains in engine/render; Metal is unavailable.
+# Linux replacements: SDL2 desktop/audio, libmpg123, OpenGL ES 3.1.
 compile "$R/engine/linux/ltwindow_sdl.cpp" "$O/libs"
 compile "$R/engine/linux/ltaudio_sdl.cpp" "$O/libs"
-compile "$R/engine/linux/ltmetal_unavailable.cpp" "$O/libs"
+rm -f "$O/libs/ltmetal_unavailable.o"
+compile "$R/engine/linux/ltgles.cpp" "$O/libs"
 compile "$R/tool/nolf1_main.cpp" "$O/libs"
 LINK_EXTRA="$SDL_LIBS -ldl -lm -pthread"
 compile "$R/engine/skeleton/ltstub.cpp"            "$O/libs"

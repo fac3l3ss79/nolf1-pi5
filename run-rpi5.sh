@@ -22,8 +22,12 @@ elif [[ -z "${NOLF_GAME_DIR:-}" ]]; then
     exit 2
 fi
 # Case-sensitive Linux paths can have spaces; preserve the quoted list.
-export LT_WINDOW=1 LT_REALTIME=1 LT_SOFTWARE=1
-unset LT_METAL
+export LT_WINDOW=1 LT_REALTIME=1
+# Native GLES by default. LT_SOFTWARE=1 (or LT_GLES=0) restores the CPU.
+export LT_GLES="${LT_GLES:-${LT_METAL:-1}}"
+export LT_GPU_SCALE="${LT_GPU_SCALE:-0.75}"
+export LT_GPU_MAX_HEIGHT="${LT_GPU_MAX_HEIGHT:-1080}"
+if [[ "${LT_GLES}" == 0 ]]; then export LT_SOFTWARE=1; fi
 export LT_SCREEN="${LT_SCREEN:-640x480}"
 export LT_FULLSCREEN="${LT_FULLSCREEN:-1}"
 # Desktop fullscreen scales the small internal framebuffer. Keep bilinear

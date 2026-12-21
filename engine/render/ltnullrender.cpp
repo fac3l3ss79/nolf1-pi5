@@ -93,13 +93,21 @@ static const int kNumOfferedModes = (int)(sizeof(kOfferedModes) / sizeof(kOffere
 // frame. Asked when a mode is read, so the list and the current mode agree.
 static const char* LTMode_RendererName()
 {
+#ifdef __linux__
+    return (LTScene_GpuCameraActive() || LTComp_Active()) ? "OpenGL ES" : "Software";
+#else
     return (LTScene_GpuCameraActive() || LTComp_Active()) ? "Metal" : "Software";
+#endif
 }
 static void LTMode_SetNames(RMode& m)
 {
     snprintf(m.m_RenderDLL,    sizeof(m.m_RenderDLL),    "%s", LTMode_RendererName());
     snprintf(m.m_InternalName, sizeof(m.m_InternalName), "%s", LTMode_RendererName());
+#ifdef __linux__
+    snprintf(m.m_Description,  sizeof(m.m_Description),  "Linux");
+#else
     snprintf(m.m_Description,  sizeof(m.m_Description),  "macOS");
+#endif
 }
 
 

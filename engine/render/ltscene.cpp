@@ -4311,7 +4311,7 @@ static LTRESULT SC_RenderCamera(HLOCALOBJ hCamera)
         if (!s_bSaid)
         {
             s_bSaid = true;
-            fprintf(stderr, "[LT3D] Metal camera frame failed -- software renderer for this frame\n");
+            fprintf(stderr, "[LT3D] GPU camera frame failed -- software renderer for this frame\n");
         }
     }
 

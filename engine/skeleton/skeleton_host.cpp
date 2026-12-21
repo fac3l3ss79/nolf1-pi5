@@ -3349,9 +3349,17 @@ static void LTHost_PlayerYTick(int nFrame)
 }
 
 
+#ifdef __linux__
+static constexpr const char* kGpuName = "OpenGL ES";
+#else
+static constexpr const char* kGpuName = "Metal";
+#endif
 static bool LTHost_WantMetal(bool bWindow)
 {
     if (getenv("LT_SOFTWARE")) return false;
+#ifdef __linux__
+    if (const char* p = getenv("LT_GLES")) return p[0] && p[0] != '0' && bWindow;
+#endif
     if (const char* p = getenv("LT_METAL")) return p[0] && p[0] != '0';
     return bWindow;
 }
@@ -3876,11 +3884,11 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                         // the frame is scaled.
                         if (LTMetal_Attach((int)w, (int)h) && LTWorldMetal_Install())
                         {
-                            printf("[METAL] backend active (%ux%u)\n", w, h);
+                            printf("[%s] backend active (%ux%u)\n", kGpuName, w, h);
                             bMetalActive = true;
                         }
                         else
-                            printf("[METAL] unavailable (%s) -- software renderer\n",
+                            printf("[%s] unavailable (%s) -- software renderer\n", kGpuName,
                                    LTMetal_LastError() ? LTMetal_LastError() : "?");
                         fflush(stdout);
                     }
@@ -3929,10 +3937,10 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                                    LTMetal_LastError() ? LTMetal_LastError() : "?");
                     }
                     if (!bComp)
-                        printf("[METAL] game camera on the GPU (offscreen + readback)\n");
+                        printf("[%s] game camera on the GPU (offscreen + readback)\n", kGpuName);
                 }
                 else
-                    printf("[METAL] unavailable (%s) -- software renderer\n", szErr);
+                    printf("[%s] unavailable (%s) -- software renderer\n", kGpuName, szErr);
                 fflush(stdout);
             }
 
@@ -4491,12 +4499,13 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                             int ow = 0, oh = 0;
                             if (LTComp_Active() && LTComp_OutputSize(&ow, &oh))
                                 snprintf(szTitle, sizeof(szTitle),
-                                         "NOLF \u2014 Metal \u2014 3D %dx%d, 2D %ux%u \u2014 %.1f FPS",
+                                         "NOLF \u2014 %s \u2014 display %dx%d, 2D %ux%u \u2014 %.1f FPS",
+                                         kGpuName,
                                          ow, oh, (unsigned)sw, (unsigned)sh, s_nFrames / dt);
                             else
                             snprintf(szTitle, sizeof(szTitle),
                                      "NOLF \u2014 %s \u2014 %ux%u \u2014 %.1f FPS",
-                                     bMetalActive ? "Metal" : "Software renderer",
+                                     bMetalActive ? kGpuName : "Software renderer",
                                      (unsigned)sw, (unsigned)sh, s_nFrames / dt);
                             LTWindow_SetTitle(szTitle);
                             s_tLast = tNow;
