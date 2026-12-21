@@ -107,3 +107,20 @@ LT_BRUSHTRACE=1 LT_DYNLIGHTTRACE=1 ./run-rpi5.sh "/path/to/No One Lives Forever"
 `engine/linux/test-sky-sprites.sh` exercises both software and GLES with a
 synthetic faint BSP sky layer, a runtime sky definition, and particles behind
 a transparent pane. No game assets are used.
+
+## UNITY logo and continuous gray smoke
+
+The two rotating signs in `t01s02` use a local two-sided-world exception.
+Global `LT_TWOSIDEDWORLD=1` is no longer needed for these signs.
+
+The harbor's continuous gray smoke texture has a frame-rate-correct burst
+clock, resolution-independent size, and overlapping particles with
+compensated opacity. Settings for A/B tests:
+- `LT_HARBOR_SMOKE_DENSITY=3` (range 1–4)
+- `LT_HARBOR_SMOKE_SCALE=1.25` (range 0.5–2)
+- `LT_LEGACY_HARBOR_SMOKE=1` restores the previous gray smoke behavior.
+- `LT_LEGACY_UNITY_CULL=1` restores previous logo culling.
+- `LT_SMOKETRACE=1` logs the chosen smoke parameters.
+
+These changes do not globally retune snow or shower steam. Particle timing
+and both sides of the lobby brushes have asset-free regression tests.

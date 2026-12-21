@@ -1,3 +1,9 @@
 **/.DS_Store
 run/
 xcuserdata/
+# Local Linux build products and diagnostics
+/build-linux/
+/build-arm64/
+*.log
+*.rez
+*.REZ
