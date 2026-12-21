@@ -64,6 +64,14 @@ int main(){
     makeQuad(0.2f);LTMetal_DrawTris(I,half,quad,6,false,0.5f,true);
     makeQuad(0.5f,-1,-1,0,1);LTMetal_DrawTris(I,green,quad,6,false,0.5f);finish();
     pixel(W/4,H/2,0,255,0);pixel(W*3/4,H/2,128,128,255);
+    // Reflection glass may be exactly coplanar; NOZ flares bypass depth
+    // without replacing the opaque depth buffer. Normal depth is restored.
+    start();makeQuad(0.3f);LTMetal_DrawTris(I,blue,quad,6,false,0.5f);
+    LTGLES_SetDepthMode(1);LTMetal_DrawTris(I,half,quad,6,false,0.5f,true);
+    LTGLES_SetDepthMode(2);makeQuad(0.8f,-1,-1,0,1);
+    LTMetal_DrawTris(I,red,quad,6,false,0.5f,true,0.5f,false,1);
+    LTGLES_SetDepthMode(0);makeQuad(0.8f);LTMetal_DrawTris(I,green,quad,6,false,0.5f);finish();
+    pixel(W/4,H/2,255,128,255);pixel(W*3/4,H/2,128,128,255);
     // Persistent static vertex and index buffers.
     start();makeQuad(0.5f);unsigned v=LTMetal_CreateBuffer(quad,6);unsigned idx[]={0,1,2,3,4,5};
     unsigned ib=LTMetal_CreateIndexBuffer(idx,6);assert(v&&ib);

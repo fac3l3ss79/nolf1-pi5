@@ -6485,6 +6485,7 @@ namespace
             out.m_Draw.m_nBlendOp = (p->m_Flags2 & FLAG2_ADDITIVE) ? 1 : ((p->m_Flags2 & FLAG2_MULTIPLY) ? 2 : 0);
             out.m_Draw.m_bGlow    = (p->m_Flags & FLAG_GLOWSPRITE) != 0;
             out.m_Draw.m_bZBias   = (p->m_Flags & FLAG_SPRITEBIAS) != 0;
+            out.m_Draw.m_bNoFog   = (p->m_Flags & FLAG_FOGDISABLE) != 0;
             out.m_Draw.m_bRotatable = LTRotatableSpritesEnabled() && (p->m_Flags & FLAG_ROTATEABLESPRITE) != 0;
             for (int k = 0; k < 4; ++k) out.m_Draw.m_Quat[k] = p->m_Rot[k];
             out.m_bNoZ            = (p->m_Flags & FLAG_SPRITE_NOZ) != 0;

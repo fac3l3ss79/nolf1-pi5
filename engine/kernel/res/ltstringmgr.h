@@ -67,6 +67,9 @@ public:
     // base game's, the same way its Attributes\Missions.txt does.
     bool            LoadResourceDll(CLTFileMgr* pFileMgr, const char* pDllName);
 
+    const char*     FindTextResource(const char* name) const { return m_Table.FindText(name); }
+    unsigned int    GetTextResourceCount() const { return m_Table.GetTextCount(); }
+
     bool            HasTable() const { return m_Table.GetCount() > 0; }
     unsigned int    GetTableCount() const { return m_Table.GetCount(); }
 

@@ -346,6 +346,15 @@ static LTRESULT LTHost_GetEngineHook(char* pName, void** pData)
 {
     LTIMPL("ILTClient::GetEngineHook");
     if (!pName || !pData) return LT_ERROR;
+    *pData = nullptr;
+    if (strncmp(pName, "cres_text:", 10) == 0)
+    {
+        const char* text = LTGetStringMgr()->FindTextResource(pName + 10);
+        if (getenv("LT_FXTRACE") || !text)
+            printf("[CRES] TEXT %s: %s\n", pName + 10, text ? "loaded" : "not found");
+        *pData = const_cast<char*>(text);
+        return text ? LT_OK : LT_ERROR;
+    }
 
     if (strcasecmp(pName, "HWND") == 0)
     {
@@ -737,6 +746,15 @@ public:
         if (!pDims) return LT_INVALIDPARAMS;
         float d[3];
         const bool b = LTScene_GetPhysDims((void*)hObj, d);
+        // Replicated brushes (weather, volume and other world effects) have
+        // their bounds on the server. They do not have a client collider.
+        if (b && d[0] <= 0.0f && d[1] <= 0.0f && d[2] <= 0.0f)
+        {
+            void* server = LTReplicate_ServerOf((void*)hObj);
+            float lo[3], hi[3];
+            if (server && LTServerHost_RayBoxOf(server, lo, hi))
+                for (int k = 0; k < 3; ++k) d[k] = (hi[k] - lo[k]) * 0.5f;
+        }
         pDims->Init(d[0], d[1], d[2]);
         return b ? LT_OK : LT_ERROR;
     }
@@ -1261,6 +1279,15 @@ static void LTHost_UpdateFog()
     // it at 1. The env coordinates are scaled by DetailTextureScale (autoexec
     // 1.0; d3d.ren's own default 0.2).
     LTWorldSetEnvMaps(F("EnvMapWorld", 1.0f) != 0.0f, F("DetailTextureScale", 0.2f));
+    if (getenv("LT_FXTRACE"))
+    {
+        static std::string last;
+        char now[256];
+        snprintf(now,sizeof(now),"DrawPortals=%.0f EnvMapWorld=%.0f EnvMapEnable=%.0f Weather=%.0f SpecialFX=%.0f PolyGrids=%.0f FLPolyBeam=%.0f",
+                 F("DrawPortals",1),F("EnvMapWorld",1),F("EnvMapEnable",0),F("EnableWeatherFX",1),
+                 F("SpecialFX",2),F("PolyGrids",1),F("FLPolyBeam",1));
+        if (last!=now) { printf("[FX] settings: %s\n",now); last=now; fflush(stdout); }
+    }
     // ⚠️ MODEL CHROME (HANDOVER 5en): the game's "Chrome" option writes
     // EnvMapEnable (FolderAdvDisplay.cpp:199; d3d.ren registers it at 0);
     // the level's chrome map arrives as the console line `EnvMap <dtx>`
@@ -2132,31 +2159,6 @@ private:
 // The ids are SFXMsgIds.h's. The default list is the set that has been run
 // headless on M01S01 and T01S01 without a fault; everything else is still
 // dropped and still counted, which is where it was yesterday.
-// ⚠️ THE RATE OF A PLACED ParticleSystem, from its effect message, read in
-// the game's own order (ParticleSystem.cpp InitialUpdate / ParticleSystemFX.cpp
-// Init): the id byte, five vectors (two colours, dims, two velocities), then
-// flags, BurstWait, BurstWaitMin, BurstWaitMax -- and ParticlesPerSecond.
-// Read from a COPY: the game reads the original. DEVIATIONS E-009 (5dj);
-// LT_NOPSRATE=1 = 0 always, the game's own count.
-static float LTHost_ParticleSystemRate(const CLTMessage* pMsg)
-{
-    static const bool s_bOff = []() {
-        const bool b = (getenv("LT_NOPSRATE") != 0);
-        if (b) { printf("[PART] LT_NOPSRATE=1 -- placed ParticleSystems emit floor(rate x frame time): none at 60 fps (old)\n"); fflush(stdout); }
-        return b; }();
-    if (s_bOff || !pMsg || !pMsg->Size()) return 0.0f;
-    CLTMessage c;
-    c.PutRaw(pMsg->Bytes(), pMsg->Size());
-    c.ResetPos();
-    c.TakeByte();
-    float v[3];
-    for (int k = 0; k < 5; ++k) c.TakeVector(v);
-    for (int k = 0; k < 4; ++k) c.TakeFloat();
-    const float fRate = c.TakeFloat();
-    return (c.Overran() || !(fRate > 0.0f) || fRate > 5000.0f) ? 0.0f : fRate;
-}
-
-
 static bool LTHost_SFXAllowed(unsigned int nId)
 {
     static bool  bInit = false;
@@ -2194,6 +2196,7 @@ static bool LTHost_SFXAllowed(unsigned int nId)
             allow.insert(24);   // SFX_CHARACTER_ID    the people
             allow.insert(35);   // SFX_STEAM_ID
             allow.insert(31);   // SFX_LENSFLARE_ID
+            if (!getenv("LT_NOSEARCHLIGHTFX")) allow.insert(33); // SFX_SEARCHLIGHT_ID
             allow.insert(11);   // SFX_VOLUMEBRUSH_ID
             allow.insert(27);   // SFX_WEATHER_ID
 
@@ -2372,13 +2375,8 @@ static bool LTHost_DeliverToClient(CLTMessage* pMsg)
                        hClient == LTSession_GetClientObject() ? " = the client object" : "");
                 fflush(stdout);
             }
-            // A placed ParticleSystem (SFX_PARTICLESYSTEM_ID): its rate goes
-            // to the system the game creates during this call (E-009, 5dj).
-            const float fRate = (pMsg->SFXId() == 3) ? LTHost_ParticleSystemRate(pMsg) : 0.0f;
-            LTScene_SetPendingParticleRate(fRate);
             g_pHostClientShell->SpecialEffectNotify((HLOCALOBJ)hClient,
                                                     (HMESSAGEREAD)pMsg);
-            LTScene_SetPendingParticleRate(0.0f);
             return true;
         }
 
@@ -3472,7 +3470,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
         {
             CLTStringMgr* pSM = LTGetStringMgr();
             if (pSM->LoadResourceDll(LTGetFileMgr(), "CRES.DLL"))
-                printf("string table: %u strings\n", pSM->GetTableCount());
+                printf("string table: %u strings, %u named text resources\n", pSM->GetTableCount(), pSM->GetTextResourceCount());
             else
                 printf("⚠️  NO STRING TABLE -- every FormatString will return NULL,\n"
                        "    and game code does not check for that.\n");

@@ -74,7 +74,7 @@ std::vector<float> paletteData;
 size_t paletteCap=0;
 GLuint layer[2]={}, layerW=0,layerH=0;
 GLuint sLinear=0,sNearest=0,sClamp=0,sCanvas=0;
-int cull=0;
+int cull=0, depthMode=0;
 GLuint lightMap=0;
 float lightScale=1.0f;
 struct Fog {bool on=false;float nearZ=0,farZ=1,kx=0,ky=0,rgb[3]={};} fog;
@@ -174,7 +174,7 @@ void restoreParent() {
     parent=nullptr;parentFrame=None;
 }
 void begin(Frame f) {
-    frame=f; parent=nullptr; parentFrame=None; triangles=0;cull=0;
+    frame=f; parent=nullptr; parentFrame=None; triangles=0;cull=0;depthMode=0;
     fog={};lightMap=0;lightScale=1;dynCount=0;++dynSerial;
     // Keep storage across frames but orphan it before the next palette writes.
     paletteData.clear();
@@ -200,7 +200,9 @@ void applyCull() {
 }
 void setupWorld(Program& p,const float* m,GLuint tex,bool alpha,float ref,bool b,float ca,bool ta,int op,
                 GLuint env=0,int envMode=0) {
-    glUseProgram(p.id);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);blend(b,op);applyCull();
+    glUseProgram(p.id);glEnable(GL_DEPTH_TEST);
+    glDepthFunc(depthMode==2?GL_ALWAYS:depthMode==1?GL_LEQUAL:GL_LESS);
+    blend(b,op);applyCull();
     p.mat(m);p.f2("fogK",fog.kx,fog.ky);p.i("fogOn",fog.on);p.i("rangeFog",fog.kx!=0||fog.ky!=0);
     p.f("fogNear",fog.nearZ);p.f("fogFar",fog.farZ);
     float fc[3];for(int i=0;i<3;i++)fc[i]=b&&op==1?0.0f:b&&op==2?1.0f:fog.rgb[i]/255.0f;
@@ -414,6 +416,7 @@ void LTMetal_SetDynLights(const LT3DDynLights* p){
 }
 void LTMetal_SetFog(bool b,float n,float f,const float* rgb){fog.on=b;fog.nearZ=n;fog.farZ=f;if(rgb)memcpy(fog.rgb,rgb,sizeof(fog.rgb));}
 void LTMetal_SetFogRange(float x,float y){fog.kx=x;fog.ky=y;}
+void LTGLES_SetDepthMode(int mode){depthMode=mode;}
 void LTMetal_SetWorldCull(int mode){cull=mode==1||mode==2?mode:0;if(drawing)applyCull();}
 void LTMetal_DrawTris(const float* m,unsigned t,const LTMetalVert* p,int n,bool a,float ref,bool b,float ca,bool ta,int op){
     if(!drawing||!m||!p||n<3||!validTex(t))return;

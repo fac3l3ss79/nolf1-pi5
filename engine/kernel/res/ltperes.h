@@ -69,6 +69,9 @@ public:
     // an empty one.
     const char*         Find(int nId) const;
 
+    const char*         FindText(const char* name) const;
+    unsigned int        GetTextCount() const { return (unsigned int)m_Texts.size(); }
+
     unsigned int        GetCount() const { return (unsigned int)m_Strings.size(); }
 
     // Enumeration, for the cross-check harness.
@@ -86,6 +89,7 @@ private:
                                    unsigned int nBlockId);
 
     std::unordered_map<int, std::string> m_Strings;
+    std::unordered_map<std::string, std::string> m_Texts;
     unsigned int        m_nLossy;   // characters that had no CP1252 spelling
 };
 

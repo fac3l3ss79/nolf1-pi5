@@ -329,6 +329,7 @@ struct LT3DVert
 // every shipped DTX is (measured: 4160 of 4160, largest 512x512).
 struct LT3DTexture
 {
+    const LT3DTexture* m_pPixelOwner = nullptr; // shared immutable pixels for blend variants
     const unsigned char*    m_pRGBA;    // w*h*4
     int                     m_Width;
     int                     m_Height;

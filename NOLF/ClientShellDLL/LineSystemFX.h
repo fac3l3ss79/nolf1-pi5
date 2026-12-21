@@ -92,6 +92,7 @@ class CLineSystemFX : public CBaseLineSystemFX
 
         LTBOOL  m_bFirstUpdate;              // Is this the first update
         LTFLOAT m_fNextUpdate;               // Time between updates
+        LTFLOAT m_fEmissionCarry = 0.0f;
         LTFLOAT m_fLastTime;                 // When was the last time
 		double m_fMaxViewDistSqr;			// Max distance lines are added (from camera)
 

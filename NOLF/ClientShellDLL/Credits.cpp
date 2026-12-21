@@ -919,6 +919,7 @@ void CCredits::AddCredits()
 		else
 		{
 			int nCount = _mbsnbcnt((const unsigned char*)sBuf,1);
+			if (nCount <= 0 || nCount >= (int)sizeof(sCredit) - i) return;
 			memcpy(&sCredit[i], sBuf, nCount);
 			i += nCount;
 			sBuf = (char*)_mbsinc((const unsigned char*)sBuf);
@@ -954,6 +955,14 @@ void CCredits::AddCredit(char* sText)
 
 char* GetTextBuffer(char* sName)
 {
+#if defined(__linux__) || defined(__APPLE__)
+    char hook[64];
+    snprintf(hook, sizeof(hook), "cres_text:%s", sName);
+    void* text = NULL;
+    if (g_pLTClient->GetEngineHook(hook, &text) == LT_OK)
+        return (char*)text;
+    return NULL;
+#else
 	//if (s_sBuf)
 	//{
 		//return(s_sBuf);
@@ -976,4 +985,5 @@ char* GetTextBuffer(char* sName)
 		
 		return(s_sBuf);
 	}
+#endif
 }

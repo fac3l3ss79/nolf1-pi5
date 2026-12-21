@@ -86,6 +86,7 @@ class CParticleSystemFX : public CBaseParticleSystemFX
 
         LTBOOL   m_bFirstUpdate;     // Is this the first update
         LTFLOAT  m_fNextUpdate;      // Time between updates
+        LTFLOAT  m_fEmissionCarry = 0.0f; // fractional particles at high FPS
         LTFLOAT  m_fLastTime;        // When was the last time
         LTFLOAT  m_fMaxViewDistSqr;  // Max dist to add particles (squared)
 

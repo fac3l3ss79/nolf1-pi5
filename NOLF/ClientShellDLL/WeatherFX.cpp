@@ -175,7 +175,7 @@ LTBOOL CWeatherFX::CreateSnow()
 
 	PSCREATESTRUCT ps;
 
-	ps.fParticlesPerSecond  = g_pClientButeMgr->GetWeatherAttributeFloat(pBute);
+	ps.fParticlesPerSecond  = fFlakesPerSec;
 	ps.fParticleRadius		= g_pClientButeMgr->GetWeatherAttributeFloat(WEATHER_BUTE_SNOWPARTICLERAD);
 	ps.hServerObj			= m_hServerObject;
 	ps.vPos					= vPos;

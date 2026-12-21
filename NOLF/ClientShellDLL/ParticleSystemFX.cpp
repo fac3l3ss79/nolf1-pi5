@@ -92,6 +92,7 @@ LTBOOL CParticleSystemFX::Init(SFXCREATESTRUCT* psfxCreateStruct)
 
 	PSCREATESTRUCT* pPS = (PSCREATESTRUCT*)psfxCreateStruct;
 	m_cs = *pPS;
+	m_fEmissionCarry = 0.0f;
 
 	// Set our (parent's) flags...
 
@@ -234,8 +235,12 @@ LTBOOL CParticleSystemFX::Update()
 
 	float fTimeDelta = fTime - m_fLastTime;
 	fTimeDelta = fTimeDelta > 0.0666f ? 0.0666f : fTimeDelta;
-	int nToAdd = (int) floor(m_cs.fParticlesPerSecond * fTimeDelta);
-    nToAdd = LTMIN(nToAdd, (int)(MAX_PARTICLES_PER_SECOND * fTimeDelta));
+    // Do not truncate each update: low-rate weather/steam systems would
+    // otherwise emit zero particles forever at 60+ FPS.
+    const float rate = LTMAX(0.0f, LTMIN(m_cs.fParticlesPerSecond, (float)MAX_PARTICLES_PER_SECOND));
+    const float want = rate * LTMAX(fTimeDelta, 0.0f) + m_fEmissionCarry;
+    int nToAdd = (int)floor(want);
+    m_fEmissionCarry = want - nToAdd;
 
 	nToAdd = GetNumParticles(nToAdd);
 

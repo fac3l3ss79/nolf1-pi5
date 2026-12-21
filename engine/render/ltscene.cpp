@@ -394,6 +394,7 @@ LTSceneObject* CLTScene::CreateObject(const LTSceneCreateInfo& info)
         return b; }();
     if (info.m_nType == OT_LIGHT && LTDynLightsEnabled()) { /* accepted */ }
     else if (info.m_nType == OT_CANVAS && !s_bNoCanvas) { /* accepted */ }
+    else if (info.m_nType == OT_LINESYSTEM) { /* accepted */ }
     else if (info.m_nType != OT_MODEL && info.m_nType != OT_CAMERA &&
         info.m_nType != OT_NORMAL && info.m_nType != OT_SPRITE &&
         info.m_nType != OT_CONTAINER &&
@@ -2317,6 +2318,48 @@ bool LTScene_GetNodeControl(void* hObj, LTSceneNodeFn* pFn, void** ppUser)
     return true;
 }
 
+// ---- line systems (rain) ------------------------------------------------ //
+static HLTLINE SC_GetNextLine(HLOCALOBJ hObj, HLTLINE hPrev)
+{
+    LTIMPL("ILTClient::GetNextLine");
+    auto* p = Obj(hObj);
+    if (!p || p->m_nType != OT_LINESYSTEM) return nullptr;
+    bool next = !hPrev;
+    for (const auto& line : p->m_Lines)
+    {
+        if (next) return (HLTLINE)line.get();
+        if ((HLTLINE)line.get() == hPrev) next = true;
+    }
+    return nullptr;
+}
+static void SC_GetLineInfo(HLTLINE hLine, LTLine* out)
+{
+    LTIMPL("ILTClient::GetLineInfo");
+    if (out) *out = hLine ? *(LTLine*)hLine : LTLine{};
+}
+static void SC_SetLineInfo(HLTLINE hLine, LTLine* info)
+{
+    LTIMPL("ILTClient::SetLineInfo");
+    if (hLine && info) *(LTLine*)hLine = *info;
+}
+static HLTLINE SC_AddLine(HLOCALOBJ hObj, LTLine* info)
+{
+    LTIMPL("ILTClient::AddLine");
+    auto* p = Obj(hObj);
+    if (!p || p->m_nType != OT_LINESYSTEM || !info || p->m_Lines.size() >= 16384) return nullptr;
+    auto line = std::make_shared<LTLine>(*info);
+    p->m_Lines.push_back(line);
+    return (HLTLINE)line.get();
+}
+static void SC_RemoveLine(HLOCALOBJ hObj, HLTLINE hLine)
+{
+    LTIMPL("ILTClient::RemoveLine");
+    auto* p = Obj(hObj);
+    if (!p || p->m_nType != OT_LINESYSTEM || !hLine) return;
+    for (auto i = p->m_Lines.begin(); i != p->m_Lines.end(); ++i)
+        if ((HLTLINE)i->get() == hLine) { p->m_Lines.erase(i); return; }
+}
+
 // ---- canvases (HANDOVER 5fo) -- see ltscene.h ---------------------------- //
 namespace
 {
@@ -3758,9 +3801,55 @@ public:
         const std::vector<LTSceneObject*>& v = g_Scene.Objects();
         std::vector<LTSceneObject*> canvases;
         m_CanvasPrims.clear();
+        // Lines become thin view-facing triangles with endpoint RGBA, so
+        // they use the existing depth-tested alpha canvas pass on both GPUs
+        // and the software renderer. No additional texture or draw per drop.
+        LTCanvasPrim lines;
+        lines.m_bBlend = true;
+        lines.m_bZWrite = false;
+        lines.m_nColorOp = LTOP_SELECTDIFFUSE;
+        lines.m_nAlphaOp = LTOP_SELECTDIFFUSE;
         for (size_t i = 0; i < v.size(); ++i)
         {
             LTSceneObject* p = v[i];
+            if (p->m_nType == OT_LINESYSTEM)
+            {
+                if (!(p->m_Flags & FLAG_VISIBLE)) continue;
+                float W[16]; LT3D::FromQuatPos(p->m_Quat, p->m_Pos, W);
+                static const int ids[6] = {0, 1, 2, 0, 2, 3};
+                for (const auto& line : p->m_Lines)
+                {
+                    float pos[2][3];
+                    for (int end = 0; end < 2; ++end)
+                    {
+                        const LTVector& v = line->m_Points[end].m_Pos;
+                        for (int k = 0; k < 3; ++k)
+                            pos[end][k] = W[k*4]*v.x*p->m_Scale[0] + W[k*4+1]*v.y*p->m_Scale[1]
+                                        + W[k*4+2]*v.z*p->m_Scale[2] + W[k*4+3];
+                    }
+                    float d[3], eye[3];
+                    for (int k=0;k<3;++k) { d[k]=pos[1][k]-pos[0][k]; eye[k]=pCam->m_Pos[k]-(pos[0][k]+pos[1][k])*0.5f; }
+                    float side[3] = {d[1]*eye[2]-d[2]*eye[1], d[2]*eye[0]-d[0]*eye[2], d[0]*eye[1]-d[1]*eye[0]};
+                    const float n = sqrtf(side[0]*side[0]+side[1]*side[1]+side[2]*side[2]);
+                    const float z = sqrtf(eye[0]*eye[0]+eye[1]*eye[1]+eye[2]*eye[2]);
+                    if (!(n > 1e-5f) || !std::isfinite(z)) continue;
+                    // Approximately one pixel at the legacy 480-line view;
+                    // scale with distance and cap to avoid oversized streaks.
+                    const float width = fminf(4.0f, fmaxf(0.10f, z * 0.0015f)) / n;
+                    for (int q : ids)
+                    {
+                        int end = q >= 2 ? 1 : 0;
+                        float sign = (q == 0 || q == 3) ? -1.0f : 1.0f;
+                        LTCanvasVert c{};
+                        for (int k=0;k<3;++k) c.m_Pos[k] = pos[end][k] + sign*width*side[k];
+                        const auto& pt = line->m_Points[end];
+                        c.m_RGBA[0] = pt.r*p->m_Color[0]; c.m_RGBA[1] = pt.g*p->m_Color[1];
+                        c.m_RGBA[2] = pt.b*p->m_Color[2]; c.m_RGBA[3] = pt.a*p->m_Color[3];
+                        lines.m_Tris.push_back(c);
+                    }
+                }
+                continue;
+            }
             // A canvas draws through its function, run below (5fo).
             if (p->m_nType == OT_CANVAS)
             {
@@ -3808,6 +3897,7 @@ public:
             m_Client.push_back(p);
         }
 
+        if (!lines.m_Tris.empty()) m_CanvasPrims.push_back(std::move(lines));
         // ⚠️ THE CANVASES' FUNCTIONS RUN HERE (5fo), once per view, so the
         // renderer draws what the game drew this frame. Collected first: the
         // game's function may create or remove objects.
@@ -3885,6 +3975,7 @@ public:
         out.m_fAlpha   = p->m_Color[3];
         out.m_nBlendOp = (p->m_Flags2 & FLAG2_ADDITIVE) ? 1 : ((p->m_Flags2 & FLAG2_MULTIPLY) ? 2 : 0);
         out.m_bReallyClose = (p->m_Flags & FLAG_REALLYCLOSE) != 0;
+        out.m_bNoFog = (p->m_Flags & FLAG_FOGDISABLE) != 0;
 
         float L[16], W[16];
         LT3D::FromQuatPos(p->m_Quat, p->m_Pos, L);
@@ -3955,6 +4046,7 @@ public:
         out.m_Draw.m_nBlendOp = (p->m_Flags2 & FLAG2_ADDITIVE) ? 1 : ((p->m_Flags2 & FLAG2_MULTIPLY) ? 2 : 0);
         out.m_Draw.m_bGlow    = (p->m_Flags & FLAG_GLOWSPRITE) != 0;
         out.m_Draw.m_bZBias   = (p->m_Flags & FLAG_SPRITEBIAS) != 0;
+        out.m_Draw.m_bNoFog   = (p->m_Flags & FLAG_FOGDISABLE) != 0;
         out.m_bNoZ            = (p->m_Flags & FLAG_SPRITE_NOZ) != 0;
         out.m_bReallyClose    = (p->m_Flags & FLAG_REALLYCLOSE) != 0;
         // FLAG_ROTATEABLESPRITE (5em): flat in its own plane -- blood on a
@@ -4477,6 +4569,11 @@ void LTScene_Wire(ILTClient* p)
 
     p->SetupParticleSystem     = SC_SetupParticleSystem;
     p->SetSoftwarePSColor      = SC_SetSoftwarePSColor;
+    p->GetNextLine             = SC_GetNextLine;
+    p->GetLineInfo             = SC_GetLineInfo;
+    p->SetLineInfo             = SC_SetLineInfo;
+    p->AddLine                 = SC_AddLine;
+    p->RemoveLine              = SC_RemoveLine;
     p->AddParticles            = SC_AddParticles;
     p->GetParticles            = SC_GetParticles;
     p->GetParticlePos          = SC_GetParticlePos;

@@ -89,6 +89,7 @@ CLTPEStringTable::CLTPEStringTable()
 void CLTPEStringTable::Clear()
 {
     m_Strings.clear();
+    m_Texts.clear();
     m_nLossy = 0;
 }
 
@@ -96,6 +97,13 @@ const char* CLTPEStringTable::Find(int nId) const
 {
     std::unordered_map<int, std::string>::const_iterator it = m_Strings.find(nId);
     return (it == m_Strings.end()) ? 0 : it->second.c_str();
+}
+
+const char* CLTPEStringTable::FindText(const char* name) const
+{
+    if (!name) return nullptr;
+    auto it = m_Texts.find(name);
+    return it == m_Texts.end() ? nullptr : it->second.c_str();
 }
 
 void CLTPEStringTable::GetIds(std::vector<int>& out) const
@@ -242,6 +250,26 @@ bool CLTPEStringTable::Load(const void* pData, unsigned int nSize)
     unsigned int resBase = img.Rva2Off(resRva);
     if (resBase == 0xFFFFFFFFu || !img.In(resBase, 16)) return false;
 
+    // A named resource entry is a length-prefixed UTF-16 string, relative
+    // to the resource directory. Restrict its offsets to this image and
+    // use ASCII names (the game's TEXT and INTRO/CREDITS identifiers).
+    auto resourceName = [&](unsigned int entry) -> std::string {
+        if (!(entry & DIR_ENTRY_IS_SUBDIR)) return {};
+        const unsigned int rel = entry & ~DIR_ENTRY_IS_SUBDIR;
+        if (rel > img.m_nSize - resBase || !img.In(resBase + rel, 2)) return {};
+        unsigned int p = resBase + rel;
+        unsigned int n = rd16(img.m_p + p);
+        if (!img.In(p + 2, n * 2)) return {};
+        std::string s;
+        for (unsigned int k = 0; k < n; ++k)
+        {
+            unsigned int c = rd16(img.m_p + p + 2 + k * 2);
+            if (c == 0 || c > 127) return {};
+            s.push_back((char)c);
+        }
+        return s;
+    };
+
     // --- walk type -> name -> language ------------------------------- //
     //
     // Three fixed levels, so this is written as three loops rather than a
@@ -259,8 +287,8 @@ bool CLTPEStringTable::Load(const void* pData, unsigned int nSize)
         unsigned int type = rd32(img.m_p + e);
         unsigned int off  = rd32(img.m_p + e + 4);
 
-        if (type & DIR_ENTRY_IS_SUBDIR) continue;   // a NAMED type, not RT_STRING
-        if (type != RT_STRING) continue;
+        const bool text = resourceName(type) == "TEXT";
+        if (!text && type != RT_STRING) continue;
         if (!(off & DIR_ENTRY_IS_SUBDIR)) continue;
 
         unsigned int lvl2 = resBase + (off & ~DIR_ENTRY_IS_SUBDIR);
@@ -274,10 +302,13 @@ bool CLTPEStringTable::Load(const void* pData, unsigned int nSize)
             unsigned int e2 = lvl2 + 16 + j * 8;
             if (!img.In(e2, 8)) return false;
 
-            unsigned int blk  = rd32(img.m_p + e2) & ~DIR_ENTRY_IS_SUBDIR;
+            unsigned int entryName = rd32(img.m_p + e2);
+            const std::string name = text ? resourceName(entryName) : std::string();
+            if (text ? name.empty() : (entryName & DIR_ENTRY_IS_SUBDIR) != 0) continue;
+            unsigned int blk = entryName & ~DIR_ENTRY_IS_SUBDIR;
             unsigned int off2 = rd32(img.m_p + e2 + 4);
             if (!(off2 & DIR_ENTRY_IS_SUBDIR)) continue;
-            if (blk == 0) continue;                 // id 0 would underflow below
+            if (!text && blk == 0) continue;                 // id 0 would underflow below
 
             unsigned int lvl3 = resBase + (off2 & ~DIR_ENTRY_IS_SUBDIR);
             if (!img.In(lvl3, 16)) return false;
@@ -305,7 +336,15 @@ bool CLTPEStringTable::Load(const void* pData, unsigned int nSize)
             unsigned int dataOff = img.Rva2Off(dataRva);
             if (dataOff == 0xFFFFFFFFu || !img.In(dataOff, dataSize)) continue;
 
-            ParseBlock(img.m_p + dataOff, dataSize, blk);
+            if (text)
+            {
+                // Raw custom resource bytes from the installed game, not a
+                // hardcoded credits script. std::string adds the NUL that
+                // the legacy parser expects even if the PE data has none.
+                if (dataSize <= 1024u * 1024u)
+                    m_Texts[name] = std::string((const char*)img.m_p + dataOff, dataSize);
+            }
+            else ParseBlock(img.m_p + dataOff, dataSize, blk);
         }
     }
 

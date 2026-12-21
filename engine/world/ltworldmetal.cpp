@@ -25,6 +25,9 @@
 #include "ltworldwalk.h"
 #include "ltmodeldraw.h"
 #include "ltmetal.h"
+#if defined(__linux__)
+#include "../linux/ltgles.h"
+#endif
 #include "ltabc.h"
 
 #include <algorithm>
@@ -152,6 +155,34 @@ namespace
         unsigned int m_nTris = 0;
     };
 
+    using GPUTextures = std::map<const LT3DTexture*, unsigned int>;
+    unsigned int EnsureGPUTexture(GPUTextures& handles, const LT3DTexture* t)
+    {
+        if (!t || !t->m_pRGBA || t->m_Width <= 0 || t->m_Height <= 0) return 0;
+        auto found = handles.find(t);
+        if (found != handles.end() && found->second) return found->second;
+        const auto* owner = t->m_pPixelOwner;
+        if (owner && owner != t && owner->m_pRGBA == t->m_pRGBA &&
+            owner->m_bAlphaTest == t->m_bAlphaTest && owner->m_fAlphaRef == t->m_fAlphaRef)
+        {
+            unsigned int shared = EnsureGPUTexture(handles, owner);
+            if (shared) return handles[t] = shared;
+        }
+        const unsigned char* pixels[LT3DTexture::kMaxMips];
+        int w[LT3DTexture::kMaxMips], h[LT3DTexture::kMaxMips];
+        int n = 0;
+        if (t->m_nMips > 1)
+            for (; n < t->m_nMips && n < LT3DTexture::kMaxMips && t->m_pMipRGBA[n]; ++n)
+            { pixels[n] = t->m_pMipRGBA[n]; w[n] = t->m_MipW[n]; h[n] = t->m_MipH[n]; }
+        if (!n) { n=1; pixels[0]=t->m_pRGBA; w[0]=t->m_Width; h[0]=t->m_Height; }
+        unsigned int id=LTMetal_CreateTexture(pixels,w,h,n,t->m_bAlphaTest,t->m_fAlphaRef);
+        // Keep failures retryable: a newly-created FX texture may have missed
+        // the initial upload, or the driver may have failed temporarily.
+        if (id) handles[t]=id;
+        else if (getenv("LT_FXTRACE")) fprintf(stderr,"[FX] GPU texture upload failed (%dx%d)\n",w[0],h[0]);
+        return id;
+    }
+
     // Collects triangles into one run per texture, so the GPU sees a handful of
     // draws instead of thousands.
     //
@@ -227,13 +258,13 @@ namespace
 
         // ⚠️ Held rather than passed, because ordered mode has to draw from
         // inside Tri(), which has no room for an argument.
-        void SetHandles(const std::map<const LT3DTexture*, unsigned int>* p)
+        void SetHandles(GPUTextures* p)
         {
             m_pHandles = p;
         }
 
         // Draws and empties every run.
-        void Flush(const std::map<const LT3DTexture*, unsigned int>& handles)
+        void Flush(GPUTextures& handles)
         {
             m_pHandles = &handles;
             if (!m_pMVP) return;
@@ -297,11 +328,10 @@ namespace
                                          false, 0.5f, false, 1.0f, true, 0);
                 return;
             }
-            std::map<const LT3DTexture*, unsigned int>::const_iterator h =
-                m_pHandles->find(pTex);
-            if (h == m_pHandles->end() || h->second == 0) return;
+            const unsigned int h = EnsureGPUTexture(*m_pHandles, pTex);
+            if (!h) return;
 
-            LTMetal_DrawTris(m_pMVP, h->second, &verts[0], (int)verts.size(),
+            LTMetal_DrawTris(m_pMVP, h, &verts[0], (int)verts.size(),
                              pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bBlend,
                              pTex->m_fConstAlpha, pTex->m_bTexAlpha, pTex->m_nBlendOp);
         }
@@ -319,7 +349,7 @@ namespace
         bool                     m_bOrdered;
         const LT3DTexture*       m_pCur;
         std::vector<LTMetalVert> m_Cur;
-        const std::map<const LT3DTexture*, unsigned int>* m_pHandles;
+        GPUTextures* m_pHandles;
         bool m_bEnv = false;
         std::map<const LT3DTexture*, std::vector<LTMetalEnvVert> > m_EnvRuns;
         const LT3DTexture* m_pChrome = 0;
@@ -537,7 +567,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             }
         // ...and every alpha step of every particle texture (5dh), for the
         // same reason again: a particle fades through them frame by frame.
-        PreloadParticleTextures(pDyn);
+        // Particle opacity variants upload on demand and share their base image.
         // ...and the chrome map (5en), first asked for in pass 3b.
         if (LTChromeEnabled())
         {
@@ -612,29 +642,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         if (!pC->m_bValid || pC->m_bAnimAlias) continue;     // an alias borrows its frame's (5em)
         if (m_MetalTex.find(&pC->m_Tex) != m_MetalTex.end()) continue;
 
-        const unsigned char* pLv[LT3DTexture::kMaxMips];
-        int w[LT3DTexture::kMaxMips], h[LT3DTexture::kMaxMips];
-        int n = 0;
-        if (pC->m_Tex.m_nMips > 1)
-        {
-            for (int i = 0; i < pC->m_Tex.m_nMips; ++i)
-            {
-                if (!pC->m_Tex.m_pMipRGBA[i]) break;
-                pLv[n] = pC->m_Tex.m_pMipRGBA[i];
-                w[n] = pC->m_Tex.m_MipW[i];
-                h[n] = pC->m_Tex.m_MipH[i];
-                ++n;
-            }
-        }
-        if (n == 0)
-        {
-            pLv[0] = pC->m_Tex.m_pRGBA;
-            w[0] = pC->m_Tex.m_Width;
-            h[0] = pC->m_Tex.m_Height;
-            n = 1;
-        }
-        m_MetalTex[&pC->m_Tex] = LTMetal_CreateTexture(pLv, w, h, n,
-                                                       pC->m_Tex.m_bAlphaTest, pC->m_Tex.m_fAlphaRef);
+        EnsureGPUTexture(m_MetalTex, &pC->m_Tex);
     }
     // ⚠️ AN ANIMATED `.spr` SURFACE DRAWS WITH ITS CURRENT FRAME'S HANDLE (5em).
     // The static world's runs are keyed by the alias, so pointing the alias at
@@ -1614,6 +1622,11 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     // The mirrors' own textures over their reflections first -- the
     // software pass's order (ltworldrender.cpp pass 4, 5de).
     m_bMirrorOverlay = true;
+#if defined(__linux__)
+    // The reflection fill has just written the very same polygon depth.
+    // Only its glass/tint overlay may pass at equal Z.
+    LTGLES_SetDepthMode(1);
+#endif
     ForEachActiveMirror(true, MVP, MVPBias, pXform,
         [&](const LTWorldModelHeader& M, const float* pM, const std::vector<const LT3DTexture*>& btex,
             const std::vector<int>& polys)
@@ -1623,6 +1636,9 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             batch.Flush(m_MetalTex);
         });
     m_bMirrorOverlay = false;
+#if defined(__linux__)
+    LTGLES_SetDepthMode(0);
+#endif
 
     for (size_t i = 0; i < mdl.size(); ++i)
     {
@@ -1726,9 +1742,17 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         for (size_t i = 0; i < v.size(); ++i)
         {
             batch.SetMVP(MVP);
+#if defined(__linux__)
+            LTGLES_SetDepthMode(v[i].second.m_bNoZ ? 2 : 0);
+#endif
+            if (v[i].second.m_Draw.m_bNoFog) LTMetal_SetFog(false,0,1,nullptr);
             DrawSpriteQuad(dummy, MVP, v[i].second.m_Draw, v[i].second.m_Pos,
                            camR, camU, camF, pEye3, st, &batch);
             batch.Flush(m_MetalTex);
+            if (v[i].second.m_Draw.m_bNoFog) LTMetal_SetFog(m_FogWorld.m_bOn,m_FogWorld.m_fNear,m_FogWorld.m_fFar,m_FogWorld.m_RGB);
+#if defined(__linux__)
+            LTGLES_SetDepthMode(0);
+#endif
         }
     }
     // ---- pass 5c: particle systems -- see the software pass (5dh) ----- //
@@ -1740,13 +1764,32 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             LTDynamicParticles ps;
             if (!pDyn->GetParticleSystem(order[i], ps)) continue;
             batch.SetMVP(MVP);
+            if (ps.m_bNoFog) LTMetal_SetFog(false,0,1,nullptr);
             DrawParticles(dummy, MVP, ps, camR, camU, camF, pEye3, st, &batch);
             batch.Flush(m_MetalTex);
+            if (ps.m_bNoFog) LTMetal_SetFog(m_FogWorld.m_bOn,m_FogWorld.m_fNear,m_FogWorld.m_fFar,m_FogWorld.m_RGB);
         }
     }
     batch.SetOrdered(false);
     // ---- pass 5d: canvases (5fo) -- see the software pass ------------- //
     if (pDyn && !m_bReflecting) DrawCanvasesMetal(MVP, *pDyn, st);
+    if (getenv("LT_FXTRACE") && !m_bReflecting && pDyn)
+    {
+        static unsigned int frame = 0;
+        if ((frame++ % 120) == 0)
+        {
+            unsigned int particles=0, systems=0, sprites=0;
+            for (unsigned int i=0;i<pDyn->ParticleSystemCount();++i)
+            { LTDynamicParticles ps; if (pDyn->GetParticleSystem(i,ps)) { ++systems; particles+=ps.m_nParts; } }
+            for (unsigned int i=0;i<pDyn->SpriteCount();++i)
+            { LTDynamicSprite s; if (pDyn->GetSprite(i,s)) ++sprites; }
+            const auto* canvas=pDyn->CanvasPrims();
+            printf("[FX] %u sprites, %u systems/%u particles, %u grids, %u lights, %zu canvas batches, %d reflections, envmap=%d\n",
+                   sprites,systems,particles,pDyn->PolyGridCount(),pDyn->LightCount(),canvas?canvas->size():0,
+                   m_nActiveMirrors, (int)LTEnvMapsEnabled());
+            fflush(stdout);
+        }
+    }
     pt.Mark(CPassTimer::kSprites);
 
     // ---- pass 6: FLAG_REALLYCLOSE -- the player-view weapon -------------- //

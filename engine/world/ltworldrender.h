@@ -265,6 +265,7 @@ struct LTSpriteDraw
     // match, so it keeps its apparent size and stops fighting the wall it is
     // mounted on for the depth test. 5,019 ask for it.
     bool        m_bZBias;
+    bool        m_bNoFog = false;
 
     // ⚠️ FLAG_ROTATEABLESPRITE (5em): the quad lies in the object's OWN plane --
     // its rotation's right and up -- instead of facing the camera. A bullet
@@ -527,6 +528,7 @@ struct LTDynamicParticles
     float               m_fAlpha = 1.0f;    // SetObjectColor a
     int                 m_nBlendOp = 0;     // 0 over, 1 additive, 2 multiply
     bool                m_bReallyClose = false;
+    bool                m_bNoFog = false;
     const LTDynamicParticle* m_pParts = 0;
     unsigned int        m_nParts = 0;
 };
@@ -1046,7 +1048,7 @@ private:
     // kParticleAlphaSteps steps, because a blended texture entry carries ONE
     // alpha (GetSpriteTexture) -- a bounded set of entries, which the Metal
     // backend creates ahead of the upload so none lacks a GPU handle.
-    enum { kParticleAlphaSteps = 32 };
+    enum { kParticleAlphaSteps = 64 };
     static float        ParticleAlphaStep(float fAlpha);
     void                DrawParticles(const LT3DTarget& t, const float* pMVP,
                                       const LTDynamicParticles& ps,

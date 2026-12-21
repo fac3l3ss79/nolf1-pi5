@@ -56,6 +56,7 @@
 class CLTABCModel;
 class CLTDtx;
 struct LTModelPose;
+struct LTLine;
 
 // ⚠️ THE MENU'S OBJECTS AS DRAW ITEMS (HANDOVER 5ce). CLTScene::RenderObjects
 // decides everything -- camera, mirror, sprite quads, poses -- and in collect
@@ -238,6 +239,9 @@ struct LTSceneObject
 
     // OT_PARTICLESYSTEM only, made with the object (5dh); null otherwise.
     std::unique_ptr<LTSceneParticleSystem> m_pPartSys;
+
+    // OT_LINESYSTEM: stable handles owned by this object (rain and other lines).
+    std::vector<std::shared_ptr<LTLine>> m_Lines;
 
     // ⚠️ HAS THIS CLIENT OBJECT HAD ITS ATTACHED EFFECT? LT2 delivers an
     // object's special-effect message once, when the object appears on the

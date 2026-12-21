@@ -252,8 +252,10 @@ LTBOOL CLineSystemFX::Update()
 		fTimeDelta = fTimeDelta > 0.0666f ? 0.0666f : fTimeDelta;
 	}
 
-	int nToAdd = (int) floor(m_cs.fLinesPerSecond * fTimeDelta);
-    nToAdd = LTMIN(nToAdd, (int)(MAX_LINES_PER_SECOND * fTimeDelta));
+    const float rate = LTMAX(0.0f, LTMIN(m_cs.fLinesPerSecond, (float)MAX_LINES_PER_SECOND));
+    const float want = rate * LTMAX(fTimeDelta, 0.0f) + m_fEmissionCarry;
+    int nToAdd = (int)floor(want);
+    m_fEmissionCarry = want - nToAdd;
 
 
 	// Add new lines...

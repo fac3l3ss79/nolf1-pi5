@@ -1390,7 +1390,17 @@ const LT3DTexture* CLTWorldScene::GetTexture(const std::string& sName, bool bBle
     // every alpha value continuously; punching first would cut a hard hole in
     // the middle of a gradient and defeat the point.
     pC->m_Tex.m_bBlend = bBlend;
-    if (bBlend) pC->m_Tex.m_bAlphaTest = false;
+    if (bBlend)
+    {
+        pC->m_Tex.m_bAlphaTest = false;
+        // A constant channel can be represented exactly by the blend weight.
+        // In particular, do not paint an opaque texture over a live mirror.
+        if (!pC->m_RGBA.empty() && !AlphaVaries(pC->m_RGBA))
+        {
+            pC->m_Tex.m_bTexAlpha = false;
+            pC->m_Tex.m_fConstAlpha = pC->m_RGBA[3] / 255.0f;
+        }
+    }
 
     m_Textures[sKey] = pC;
 
@@ -1473,6 +1483,7 @@ const LT3DTexture* CLTWorldScene::GetSpriteTexture(const std::string& sName,
     if (pBase)
     {
         pC->m_Tex = *pBase;
+        pC->m_Tex.m_pPixelOwner = pBase;
         pC->m_Tex.m_bAlphaTest  = false;
         pC->m_Tex.m_bBlend      = true;
         pC->m_Tex.m_fConstAlpha = fAlpha;
@@ -1877,9 +1888,21 @@ void CLTWorldScene::DrawParticles(const LT3DTarget& t, const float* pMVP,
     static const int kIdx[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
     const float kU[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
     const float kV[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    std::vector<std::pair<float, unsigned int>> order;
+    if (ps.m_nBlendOp == 0)
+    {
+        order.reserve(ps.m_nParts);
+        for (unsigned int i=0;i<ps.m_nParts;++i)
+        {
+            float z=0.0f;
+            for (int k=0;k<3;++k) z+=(ps.m_pParts[i].m_Pos[k]-pEye3[k])*pFwd3[k];
+            order.emplace_back(-z,i);
+        }
+        std::sort(order.begin(),order.end());
+    }
     for (unsigned int i = 0; i < ps.m_nParts; ++i)
     {
-        const LTDynamicParticle& q = ps.m_pParts[i];
+        const LTDynamicParticle& q = ps.m_pParts[order.empty()?i:order[i].second];
         const float a = ParticleAlphaStep(q.m_fAlpha * ps.m_fAlpha);
         if (a <= 0.0f || !(q.m_fSize > 0.0f)) continue;
         float fZ = 0.0f;
@@ -4070,6 +4093,10 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         // The mirror walk draws mirrors only; the ordinary blended walk never
         // draws a mirror that has its reflection (the mirror walk did).
         if (m_bMirrorOverlay && !bMirrorGlass) continue;
+        // An opaque mirror has no translucent overlay. With equal-depth
+        // testing its base texture would otherwise hide the reflection.
+        if (bMirrorGlass && !pTex->m_bTexAlpha && pTex->m_fConstAlpha >= 1.0f)
+            continue;
         if (ePass == kPassBlended && bMirrorLive && !bMirrorGlass) continue;
         // The object-alpha walk (kPassAll) leaves a reflected mirror to its
         // fill (pass 2) and its glass (pass 4).
@@ -5301,7 +5328,7 @@ bool CLTVisCulledObjects::Get(unsigned int i, LTDynamicModel& out) const
 bool CLTVisCulledObjects::GetSprite(unsigned int i, LTDynamicSprite& out) const
 {
     if (!m_p->GetSprite(i, out)) return false;
-    if (out.m_bReallyClose || !m_S.VisCulling()) return true;
+    if (out.m_bReallyClose || out.m_bNoZ || !m_S.VisCulling()) return true;
     // A sprite's frame is at most a few hundred units at any scale the game
     // sets; a glow grows with distance (2.0x at 500), so double it again.
     const float s = fmaxf(fabsf(out.m_Draw.m_fScaleX), fabsf(out.m_Draw.m_fScaleY));
