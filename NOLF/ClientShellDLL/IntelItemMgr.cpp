@@ -10,11 +10,11 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "IntelItemMgr.h"
 #include "GameButeMgr.h"
 #include "ClientServerShared.h"
-#include "MsgIds.h"
+#include "MsgIDs.h"
 #include "CommonUtilities.h"
 
 #include "GameClientShell.h"

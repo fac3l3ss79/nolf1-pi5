@@ -1,6 +1,6 @@
 // (c) 1999 Monolith Productions, Inc.  All Rights Reserved
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "Video.h"
 #include "ClientServerShared.h"
 #include "ObjectMsgs.h"

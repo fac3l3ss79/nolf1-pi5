@@ -8,7 +8,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "StdAfx.h"
+#include "Stdafx.h"
 #include "AssertMgr.h"
 
 // Statics

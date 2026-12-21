@@ -1,14 +1,14 @@
 // FolderPlayer.cpp: implementation of the CFolderPlayer class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderPlayer.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"
 #include "ClientRes.h"
 #include "VarTrack.h"
 #include "NetDefs.h"
-#include "MsgIds.h"
+#include "MsgIDs.h"
 
 #include "GameClientShell.h"
 extern CGameClientShell* g_pGameClientShell;

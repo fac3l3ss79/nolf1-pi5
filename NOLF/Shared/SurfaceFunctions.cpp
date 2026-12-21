@@ -8,7 +8,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "ContainerCodes.h"
 #include "SurfaceFunctions.h"
 #include "ClientServerShared.h"

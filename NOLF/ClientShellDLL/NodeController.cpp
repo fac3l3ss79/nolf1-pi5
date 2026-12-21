@@ -8,12 +8,12 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "StdAfx.h"
+#include "Stdafx.h"
 #include "SFXMsgIds.h"
 #include "NodeController.h"
 #include "iltmodel.h"
 #include "ilttransform.h"
-#include "CharacterFx.h"
+#include "CharacterFX.h"
 #include "SoundMgr.h"
 #include "VarTrack.h"
 

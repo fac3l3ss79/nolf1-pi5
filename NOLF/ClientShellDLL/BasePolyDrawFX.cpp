@@ -10,7 +10,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "BasePolyDrawFX.h"
 
 void BasePolyDrawFn(ILTCustomDraw *pDraw, HLOCALOBJ hObj, void *pUser)

@@ -2,9 +2,9 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "MessageBoxCtrl.h"
-#include "vkdefs.h"
+#include "VKDefs.h"
 
 #define MB_EDGESPACE	20	// The space between the side edges of the message box and the text
 #define MB_NOSELECT	-1

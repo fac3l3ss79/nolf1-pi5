@@ -10,14 +10,14 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "WeaponModel.h"
 #include "ClientUtilities.h"
 #include "GameClientShell.h"
 #include "ShellCasingFX.h"
 #include "SFXMsgIds.h"
 #include "GameSettings.h"
-#include "MsgIds.h"
+#include "MsgIDs.h"
 #include "WeaponFX.h"
 #include "ProjectileFX.h"
 #include "ClientServerShared.h"

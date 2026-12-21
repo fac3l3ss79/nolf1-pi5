@@ -1,7 +1,7 @@
 // FolderHost.cpp: implementation of the CFolderHost class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderHost.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"

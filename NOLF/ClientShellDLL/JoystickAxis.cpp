@@ -1,8 +1,8 @@
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderMgr.h"
 #include "BaseFolder.h"
 #include "JoystickAxis.h"
-#include "clientres.h"
+#include "ClientRes.h"
 
 
 // Slider ranges

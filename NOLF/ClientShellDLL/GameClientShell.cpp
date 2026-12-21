@@ -10,13 +10,13 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "GameClientShell.h"
-#include "MsgIds.h"
-#include "CommandIds.h"
+#include "MsgIDs.h"
+#include "CommandIDs.h"
 #include "WeaponModel.h"
 #include "ClientUtilities.h"
-#include "vkdefs.h"
+#include "VKDefs.h"
 #include "ClientRes.h"
 #include "SoundTypes.h"
 #include "Music.h"
@@ -30,7 +30,7 @@
 #include "iltphysics.h"
 #include "VarTrack.h"
 #include "GameButes.h"
-#include "LTWnd.h"
+#include "LtWnd.h"
 #include "LTMaskedWnd.h"
 #include "AssertMgr.h"
 #include "SystemDependant.h"

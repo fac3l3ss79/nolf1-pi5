@@ -1,7 +1,7 @@
 // FolderCustomLevel.cpp: implementation of the CFolderCustomLevel class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderCustomLevel.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"

@@ -52,7 +52,7 @@
 #include <stdarg.h>
 #include <ctype.h>
 
-#include "ButeMgr.h"
+#include "butemgr.h"
 
 // ----------------------------------------------------------------------- //
 // Token scheme.

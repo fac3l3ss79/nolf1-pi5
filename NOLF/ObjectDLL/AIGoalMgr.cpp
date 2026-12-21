@@ -1,6 +1,6 @@
 // (c) 1997-2000 Monolith Productions, Inc.  All Rights Reserved
 
-#include "StdAfx.h"
+#include "Stdafx.h"
 // PORT: AIGoal.h (and AIGoal.cpp) ship as ZERO-BYTE files in the v1.003 mod
 // SDK, so this include declared nothing. `class AIGoal` actually lives in
 // AIGoalMgr.h -- which additionally uses the guard __AIGOAL_H__, the guard

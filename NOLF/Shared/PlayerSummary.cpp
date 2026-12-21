@@ -10,11 +10,11 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "PlayerSummary.h"
 #include "GameButeMgr.h"
 #include "ClientServerShared.h"
-#include "MsgIds.h"
+#include "MsgIDs.h"
 #include "CommonUtilities.h"
 
 #if defined(_CLIENTBUILD)

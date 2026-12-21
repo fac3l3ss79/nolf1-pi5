@@ -9,7 +9,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "MissionMgr.h"
 #include "CommonUtilities.h"
 #include "WeaponMgr.h"

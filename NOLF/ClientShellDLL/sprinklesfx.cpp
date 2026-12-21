@@ -1,9 +1,9 @@
 
-#include "stdafx.h"
-#include "SprinklesFX.h"
+#include "Stdafx.h"
+#include "sprinklesfx.h"
 #include "FXButeMgr.h"
 #include "ClientServerShared.h"
-#include "commonutilities.h"
+#include "CommonUtilities.h"
 
 
 class ModelObjControl : public FXObjControl

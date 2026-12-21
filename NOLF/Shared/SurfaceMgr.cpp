@@ -10,7 +10,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "SurfaceMgr.h"
 #include "CommonUtilities.h"
 #include "FXButeMgr.h"

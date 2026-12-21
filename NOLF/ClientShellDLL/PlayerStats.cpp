@@ -10,7 +10,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "PlayerStats.h"
 #include "WeaponMgr.h"
 #include <stdio.h>

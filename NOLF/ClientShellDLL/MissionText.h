@@ -9,7 +9,7 @@
 #pragma once
 #endif // _MSC_VER > 1000
 
-#include "LithFontMgr.h"
+#include "lithfontmgr.h"
 
 class CMissionText
 {

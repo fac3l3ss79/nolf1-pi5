@@ -2,7 +2,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "StdAfx.h"
+#include "Stdafx.h"
 #include "ltbasedefs.h"
 #include "iclientshell.h"
 #include "InterfaceSurfMgr.h"

@@ -51,6 +51,7 @@
 #include "lt3d.h"
 
 #include <vector>
+#include <cstddef>
 
 class CLTABCModel;
 struct LTABCVertex;
@@ -67,7 +68,7 @@ struct LTModelPose
 {
     std::vector<float>  m_Node;     // 16 floats per node
 
-    const float*        Get(unsigned int i) const { return &m_Node[(size_t)i * 16]; }
+    const float*        Get(unsigned int i) const { return &m_Node[(std::size_t)i * 16]; }
     unsigned int        Count() const { return (unsigned int)(m_Node.size() / 16); }
 };
 

@@ -1,1 +1,1 @@
-../../../LT2/lithshared/ltguimgr/ltguibitmapctrl.h
+../../../LT2/lithshared/ltguimgr/LTGUIBitmapCtrl.h

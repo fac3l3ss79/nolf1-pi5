@@ -737,7 +737,7 @@ char *yytext;
 #line 1 "AnimationLex.l"
 #line 3 "AnimationLex.l"
 
-#include "StdAfx.h"
+#include "Stdafx.h"
 #include "AnimationLex.h"
 #include "AnimationLexSymbols.h"
 #include "AnimationParse.h"

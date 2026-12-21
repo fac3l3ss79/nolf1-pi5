@@ -8,7 +8,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "iltdirectmusic.h"
 #include "iltclient.h"
 #include "ClientServerShared.h"

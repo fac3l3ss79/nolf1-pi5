@@ -1,4 +1,4 @@
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "GameClientShell.h"
 #include "iltclient.h"
 #include "GameSettings.h"

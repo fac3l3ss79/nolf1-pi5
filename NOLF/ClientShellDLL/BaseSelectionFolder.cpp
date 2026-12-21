@@ -2,7 +2,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "BaseSelectionFolder.h"
 #include "ClientRes.h"
 #include "InterfaceMgr.h"

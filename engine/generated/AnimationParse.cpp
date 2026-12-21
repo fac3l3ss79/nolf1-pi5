@@ -109,7 +109,7 @@
 #line 2 "AnimationParse.y"
 
 
-#include "StdAfx.h"
+#include "Stdafx.h"
 #include "AnimationLex.h"
 #include "AnimationParser.h"
 

@@ -10,14 +10,14 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
-#include "door.h"
+#include "Stdafx.h"
+#include "Door.h"
 #include "Trigger.h"
 #include "ClientServerShared.h"
 #include "ServerUtilities.h"
 #include "ObjectMsgs.h"
 #include "keyframer_light.h"
-#include "hingeddoor.h"
+#include "HingedDoor.h"
 #include "CommandMgr.h"
 
 // Defines....

@@ -10,7 +10,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FXButeMgr.h"
 #include "WeaponFXTypes.h"
 #include "CommonUtilities.h"

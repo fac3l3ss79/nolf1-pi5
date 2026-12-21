@@ -1,1 +1,1 @@
-../../../LT2/lithshared/ltguimgr/ltguiscrollbarctrl.h
+../../../LT2/lithshared/ltguimgr/LTGUIScrollBarCtrl.h

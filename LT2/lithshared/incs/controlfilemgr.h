@@ -27,7 +27,7 @@
 #ifndef ControlFileMgr_H
 #define ControlFileMgr_H
 
-#include "lith.H"
+#include "lith.h"
 #include "lithtmpl.h"
 #include "stdio.h"
 

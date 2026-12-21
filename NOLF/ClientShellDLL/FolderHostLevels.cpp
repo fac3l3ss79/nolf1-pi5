@@ -1,7 +1,7 @@
 // FolderHostLevels.cpp: implementation of the CFolderHostLevels class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderHostLevels.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"

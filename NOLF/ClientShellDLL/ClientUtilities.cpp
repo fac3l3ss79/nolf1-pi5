@@ -10,13 +10,13 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include <stdlib.h>
 #include "ClientUtilities.h"
 #include "GameClientShell.h"
 #include "ClientRes.h"
 #include "VarTrack.h"
-#include "VKdefs.h"
+#include "VKDefs.h"
 
 extern CGameClientShell* g_pGameClientShell;
 

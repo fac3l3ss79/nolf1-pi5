@@ -1,7 +1,7 @@
 // FolderControls.cpp: implementation of the CFolderControls class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderControls.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"

@@ -2,7 +2,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderGadgets.h"
 #include "FolderCommands.h"
 #include "MissionData.h"

@@ -45,7 +45,11 @@
 #include <stdarg.h>
 #include <math.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
 #include <mach-o/dyld.h>        // _NSGetExecutablePath -- see DefaultPath
+#else
+#include <unistd.h>
+#endif
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -5712,8 +5716,17 @@ namespace
         if (const char* p = getenv("NOLF_SERVER")) return p;
 
         char szExe[4096];
+#ifdef __APPLE__
+        const char* module = "/libnolfobject.dylib";
         uint32_t nLen = sizeof(szExe);
-        if (_NSGetExecutablePath(szExe, &nLen) == 0)
+        const bool gotExe = (_NSGetExecutablePath(szExe, &nLen) == 0);
+#else
+        const char* module = "/libnolfobject.so";
+        const ssize_t len = readlink("/proc/self/exe", szExe, sizeof(szExe)-1);
+        const bool gotExe = (len > 0 && len < (ssize_t)sizeof(szExe)-1);
+        if (gotExe) szExe[len]=0;
+#endif
+        if (gotExe)
         {
             // ⚠️ May be a symlink or contain "..", and the answer is handed to
             // dlopen either way -- resolve it so the directory is the real one.
@@ -5723,7 +5736,7 @@ namespace
             std::string s(pUse);
             const size_t i = s.find_last_of('/');
             if (i != std::string::npos)
-                return s.substr(0, i) + "/libnolfobject.dylib";
+                return s.substr(0, i) + module;
         }
 
         // ⚠️ Last resort only, and it keeps NOLF_BIN working for the scripts
@@ -5733,10 +5746,10 @@ namespace
         {
             std::string s(p);
             const size_t i = s.find_last_of('/');
-            if (i != std::string::npos) return s.substr(0, i) + "/libnolfobject.dylib";
+            if (i != std::string::npos) return s.substr(0, i) + module;
         }
 
-        return "libnolfobject.dylib";
+        return module + 1;
     }
 }
 

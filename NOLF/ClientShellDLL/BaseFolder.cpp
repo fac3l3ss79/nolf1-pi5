@@ -1,7 +1,7 @@
 // BaseFolder.cpp: implementation of the CBaseFolder class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "BaseFolder.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"

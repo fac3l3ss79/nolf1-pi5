@@ -17,7 +17,7 @@
 
 #ifdef GSCM_LOCAL_BUILD
 	#include "..\cengine\goaceng.h"
-	#include "gamespyserver.h"
+	#include "GameSpyServer.h"
 #else
 	#include "..\gamespy\cengine\goaceng.h"
 	#include "..\gamespy\gamespyclientmgr\gamespyserver.h"

@@ -1,12 +1,12 @@
 // FolderCustomControls.cpp: implementation of the CFolderCustomControls class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderCustomControls.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"
 #include "ClientRes.h"
-#include "keyfixes.h"
+#include "KeyFixes.h"
 #include "dinput.h"
 
 extern CommandID g_CommandArray[];

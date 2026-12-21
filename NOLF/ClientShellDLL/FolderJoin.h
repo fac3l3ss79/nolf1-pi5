@@ -10,7 +10,7 @@
 #endif // _MSC_VER > 1000
 
 #include "BaseFolder.h"
-#include "gamespyclientmgr.h"
+#include "GameSpyClientMgr.h"
 
 
 // Defines...

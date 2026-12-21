@@ -1,7 +1,7 @@
 // FolderJoin.cpp: implementation of the CFolderJoin class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderJoin.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"

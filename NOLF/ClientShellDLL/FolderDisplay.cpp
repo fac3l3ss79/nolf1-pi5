@@ -1,7 +1,7 @@
 // FolderDisplay.cpp: implementation of the CFolderDisplay class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderDisplay.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"

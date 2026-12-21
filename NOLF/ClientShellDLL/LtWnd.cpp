@@ -10,9 +10,9 @@
 ;
 ****************************************************************************/
 
-#include "StdAfx.h"
+#include "Stdafx.h"
 #include "MouseMgr.h"
-#include "LTWnd.h"
+#include "LtWnd.h"
 
 
 #include "InterfaceMgr.h"

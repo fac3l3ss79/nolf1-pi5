@@ -8,7 +8,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "RotatingWorldModel.h"
 #include "iltserver.h"
 #include "ServerUtilities.h"

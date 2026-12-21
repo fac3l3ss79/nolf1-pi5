@@ -9,9 +9,9 @@
 ;	COMMENT:		Copyright (c) 2000, Monolith Productions, Inc.
 ;
 ****************************************************************************/
-#include "StdAfx.h"
+#include "Stdafx.h"
 #include "LTMenuWnd.h"
-#include "LTGuiMgr.h"
+#include "ltguimgr.h"
 #include "LTWndMessages.h"
 
 #include "GameClientShell.h"

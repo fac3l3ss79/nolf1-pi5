@@ -1,1 +1,1 @@
-../../../LT2/lithshared/gamespy/gamespyclientmgr/gamespyserver.h
+../../../LT2/lithshared/gamespy/gamespyclientmgr/GameSpyServer.h

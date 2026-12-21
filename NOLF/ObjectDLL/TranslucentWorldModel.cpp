@@ -10,7 +10,7 @@
 //
 // ----------------------------------------------------------------------- //
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "TranslucentWorldModel.h"
 #include "iltserver.h"
 #include "ObjectMsgs.h"

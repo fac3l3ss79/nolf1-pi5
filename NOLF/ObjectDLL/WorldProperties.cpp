@@ -11,12 +11,12 @@
 // ----------------------------------------------------------------------- //
 
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "WorldProperties.h"
 #include "ltengineobjects.h"
-#include "gameservershell.h"
+#include "GameServerShell.h"
 #include "ObjectMsgs.h"
-#include "MsgIds.h"
+#include "MsgIDs.h"
 #include <stdio.h>
 #include "AIVolumeMgr.h"
 

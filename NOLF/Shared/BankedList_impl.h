@@ -19,8 +19,8 @@ private:
     typedef CBankedListBank<T> t_This;
 	typedef T t_Type;
 
-    friend t_Parent;
-    friend t_Parent::t_Iter;
+    friend class CBankedList<T>;
+    friend class CBankedListIter<T>;
 
 	// Is this bank currently full?
 	LTBOOL IsFull();

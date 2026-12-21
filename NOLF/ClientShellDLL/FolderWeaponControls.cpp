@@ -1,7 +1,7 @@
 // FolderWeaponControls.cpp: implementation of the CFolderWeaponControls class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderWeaponControls.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"

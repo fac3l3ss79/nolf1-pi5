@@ -1,7 +1,7 @@
 // FolderHostOptions.cpp: implementation of the CFolderHostOptions class.
 //
 //////////////////////////////////////////////////////////////////////
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "FolderHostOptions.h"
 #include "FolderMgr.h"
 #include "FolderCommands.h"
@@ -9,7 +9,7 @@
 #include "VarTrack.h"
 #include "WeaponMgr.h"
 #include "NetDefs.h"
-#include "MsgIds.h"
+#include "MsgIDs.h"
 
 #include "GameClientShell.h"
 extern CGameClientShell* g_pGameClientShell;

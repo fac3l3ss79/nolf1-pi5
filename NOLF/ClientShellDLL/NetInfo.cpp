@@ -13,7 +13,7 @@
 
 // Includes...
 
-#include "stdafx.h"
+#include "Stdafx.h"
 #include "NetInfo.h"
 #include "Sparam.h"
 

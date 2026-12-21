@@ -25,7 +25,7 @@
 #include "ModelButeMgr.h"
 #include "SharedMovement.h"
 #include "Editable.h"
-#include "SFXMsgIDs.h"
+#include "SFXMsgIds.h"
 #include "SharedFXStructs.h"
 
 #define INVALID_ANI				((HMODELANIM)-1)

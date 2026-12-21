@@ -571,7 +571,12 @@ const char* LTConfig_Dir()
         else
         {
             const char* pHome = getenv("HOME");
+            #ifdef __APPLE__
             s = std::string(pHome ? pHome : ".") + "/Library/Application Support/NOLF1";
+#else
+            const char* xdg = getenv("XDG_CONFIG_HOME");
+            s = (xdg && *xdg ? std::string(xdg) : std::string(pHome ? pHome : ".") + "/.config") + "/nolf1";
+#endif
         }
     }
     return s.c_str();
@@ -1202,7 +1207,11 @@ void LTBind_DumpCensus()
 // ----------------------------------------------------------------------- //
 
 #include <dlfcn.h>
+#ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
+#else
+unsigned LTWindow_LinuxKeyLabel(int vk);
+#endif
 
 namespace
 {
@@ -1232,6 +1241,7 @@ namespace
     // The character the Mac key types in the current layout, no modifiers;
     // 0 if it cannot be asked. HIToolbox is loaded by Cocoa; looked up at run
     // time so the project needs no Carbon link.
+#ifdef __APPLE__
     unsigned LayoutCharForMacKey(int nMacKey)
     {
         typedef void*       (*CopySrcFn)();
@@ -1282,6 +1292,9 @@ namespace
         }
         return 0;
     }
+#else
+    unsigned LayoutChar(int vk) { return LTWindow_LinuxKeyLabel(vk); }
+#endif
 }
 
 // Weakly referenced from compat/windows_compat.c (MapVirtualKeyEx).

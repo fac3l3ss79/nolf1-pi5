@@ -104,10 +104,14 @@ static int g_nMoverTrace = 0;
 // CLTFileMgr opens every tree read-only and has no write path at all.
 // ----------------------------------------------------------------------- //
 
+#ifdef __APPLE__
 #define NOLF_DEFAULT_GAME_DIRS                                          \
     "/Users/matthiasschonder/Development/NOLF1/FULLGAME/GOTY/GOTY-disc2/Game:"   \
     "/Users/matthiasschonder/Development/NOLF1/FULLGAME/GOTY/GOTY-disc1/Data:"   \
     "/Users/matthiasschonder/Development/NOLF1/FULLGAME/GOTY/GOTY-disc2/Data"
+#else
+#define NOLF_DEFAULT_GAME_DIRS "."
+#endif
 
 // CreateClientShell is declared by iclientshell.h with normal C++ linkage --
 // re-declaring it as extern "C" is a linkage mismatch, not a convenience.
@@ -3807,7 +3811,16 @@ extern "C" int NOLF1_Main(int argc, char** argv)
             {
                 uint32 w = 640, h = 480;
                 LTGetNullRender()->GetDims(LTGetNullRender()->GetScreenSurface(), &w, &h);
+#ifdef __linux__
+                if (!LTWindow_Open((int)w, (int)h, "NOLF (Linux port)"))
+                {
+                    fprintf(stderr, "[WINDOW] SDL could not open a window; check the desktop session.\n");
+                    LTWindow_Close();
+                    return 1;
+                }
+#else
                 LTWindow_Open((int)w, (int)h, "NOLF (macOS port)");
+#endif
 
                 // With a window, 3 frames is a flicker. Run until the user
                 // closes it unless LT_UPDATES says otherwise -- but NEVER
@@ -3837,7 +3850,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                 {
                     if (LTAudio_Start(&client.GetSoundMgr().GetMixer()))
                     {
-                        printf("[SOUND] CoreAudio running at %u Hz\n",
+                        printf("[SOUND] audio output running at %u Hz\n",
                                (unsigned)CLTMixer::kRate);
                     }
                     else
@@ -4478,11 +4491,11 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                             int ow = 0, oh = 0;
                             if (LTComp_Active() && LTComp_OutputSize(&ow, &oh))
                                 snprintf(szTitle, sizeof(szTitle),
-                                         "NOLF (macOS port) \u2014 Metal \u2014 3D %dx%d, 2D %ux%u \u2014 %.1f FPS",
+                                         "NOLF \u2014 Metal \u2014 3D %dx%d, 2D %ux%u \u2014 %.1f FPS",
                                          ow, oh, (unsigned)sw, (unsigned)sh, s_nFrames / dt);
                             else
                             snprintf(szTitle, sizeof(szTitle),
-                                     "NOLF (macOS port) \u2014 %s \u2014 %ux%u \u2014 %.1f FPS",
+                                     "NOLF \u2014 %s \u2014 %ux%u \u2014 %.1f FPS",
                                      bMetalActive ? "Metal" : "Software renderer",
                                      (unsigned)sw, (unsigned)sh, s_nFrames / dt);
                             LTWindow_SetTitle(szTitle);

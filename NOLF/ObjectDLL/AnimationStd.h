@@ -343,13 +343,13 @@ namespace Animation
 
 			// Methods
 
-            const CMap<CStr, CStr, t_nSize>::FnHash& GetFnHash() const
+            const typename CMap<CStr, CStr, t_nSize>::FnHash& GetFnHash() const
 			{
 				static FnHashCStr fnHashCStr;
 				return fnHashCStr;
 			}
 
-            const CMap<CStr, CStr, t_nSize>::FnCompare& GetFnCompare() const
+            const typename CMap<CStr, CStr, t_nSize>::FnCompare& GetFnCompare() const
 			{
 				static FnCompareCStr fnCompareCStr;
 				return fnCompareCStr;
@@ -384,13 +384,13 @@ namespace Animation
 
 			// Methods
 
-            const CMap<CStr, t_Cls, t_nSize>::FnHash& GetFnHash() const
+            const typename CMap<CStr, t_Cls, t_nSize>::FnHash& GetFnHash() const
 			{
 				static FnHashCStr fnHashCStr;
 				return fnHashCStr;
 			}
 
-            const CMap<CStr, t_Cls, t_nSize>::FnCompare& GetFnCompare() const
+            const typename CMap<CStr, t_Cls, t_nSize>::FnCompare& GetFnCompare() const
 			{
 				static FnCompareCStr fnCompareCStr;
 				return fnCompareCStr;

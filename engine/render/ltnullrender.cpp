@@ -31,8 +31,10 @@
 #include <set>
 #include <utility>
 #include <vector>
+#ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 
 
 // ----------------------------------------------------------------------- //
@@ -196,6 +198,7 @@ static bool LTScreen_Wanted(uint32* pW, uint32* pH)
 // LT_NOLAUNCHERSIZE=1 = not written (says so).
 static void LTMode_RememberForLauncher(uint32 w, uint32 h)
 {
+#ifdef __APPLE__
     if (getenv("LT_NOLAUNCHERSIZE"))
     {
         printf("[LTRENDER] LT_NOLAUNCHERSIZE=1 -- the launcher's window size is not updated\n");
@@ -222,6 +225,9 @@ static void LTMode_RememberForLauncher(uint32 w, uint32 h)
     }
     if (nw) CFRelease(nw);
     if (nh) CFRelease(nh);
+#else
+    (void)w; (void)h; // On Linux the engine saves the display mode in its config.
+#endif
 }
 
 bool CLTNullRender::SetMode(const RMode* pMode)

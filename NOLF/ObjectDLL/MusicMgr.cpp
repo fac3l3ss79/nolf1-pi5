@@ -1,9 +1,9 @@
 // (c) 1997-2000 Monolith Productions, Inc.  All Rights Reserved
 
-#include "StdAfx.h"
+#include "Stdafx.h"
 #include "MusicMgr.h"
 #include "GameButeMgr.h"
-#include "MsgIds.h"
+#include "MsgIDs.h"
 
 // ----------------------------------------------------------------------- //
 
