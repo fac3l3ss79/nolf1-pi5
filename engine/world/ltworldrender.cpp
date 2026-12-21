@@ -2398,9 +2398,20 @@ bool CLTWorldScene::Drawable(const LTWorldModelHeader& m,
 }
 
 
+// The two central rotating logo brushes in the training lobby have a
+// single visible textured face. They must be drawn from either side;
+// ordinary world geometry (including the surrounding U) remains one-sided.
+bool CLTWorldScene::IsTwoSidedBrush(const LTWorldModelHeader& m) const
+{
+    return m_bUnityLobby && !LTIsMainWorldBSP(m) &&
+           (!strcasecmp(m.m_sName.c_str(), "RotatingWorldModel0") ||
+            !strcasecmp(m.m_sName.c_str(), "RotatingWorldModel1"));
+}
+
 bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
 {
     m_pFileMgr = pFileMgr;
+    m_bUnityLobby = false;
     m_bLoaded = false;
     m_pSky = 0;
     m_Static.m_bValid = false;      // rebuilt by the Metal pass; it frees the old buffer
@@ -2414,6 +2425,16 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
         m_sError = m_World.GetError();
         return false;
     }
+
+    std::string level = pWorldName ? pWorldName : "";
+    const size_t sep = level.find_last_of("/\\");
+    if (sep != std::string::npos) level.erase(0, sep + 1);
+    m_bUnityLobby = !getenv("LT_LEGACY_UNITY_CULL") &&
+                    (!strcasecmp(level.c_str(), "t01s02") ||
+                     !strcasecmp(level.c_str(), "t01s02.dat"));
+    for (const auto& model : m_World.GetModels())
+        if (IsTwoSidedBrush(model))
+            printf("[CULL] two-sided lobby brush: %s\n", model.m_sName.c_str());
 
     // ⚠️ THE ATTRIBUTE FILE IS THE AUTHORITY FOR PropType OBJECTS. Loaded per
     // scene rather than once globally so a scene stays self-contained, and it
@@ -4298,7 +4319,7 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
     // GPU culls it by winding instead (LTMetal_SetWorldCull).
     float fSideEye[3] = { 0.0f, 0.0f, 0.0f };
     const bool bSkyLayer = IsSkyModel(&M) && !m_SkySlots.empty() && m_SkySlots.front().m_pModel != &M;
-    const bool bOneSided = !bSkyLayer && !m_bRecordingStatic && LTOneSidedWorld() && LTEyeFromClip(pMVP, fSideEye);
+    const bool bOneSided = !bSkyLayer && !m_bRecordingStatic && LTOneSidedWorld() && !IsTwoSidedBrush(M) && LTEyeFromClip(pMVP, fSideEye);
 
     for (size_t nAt = 0; nAt < nDraw; ++nAt)
     {

@@ -975,7 +975,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         // Front is CLOCKWISE (1): measured -- T07S01's opening frame is byte-
         // identical to LT_WORLDSTATIC=0, whose CPU test needs no winding; with
         // counter-clockwise the room's walls vanish.
-        CullGuard cull(LTOneSidedWorld() ? (m_bReflecting ? 2 : 1) : 0);
+        const int nWorldCull = LTOneSidedWorld() ? (m_bReflecting ? 2 : 1) : 0;
+        CullGuard cull(nWorldCull);
 
         for (size_t i = 0; i < mdl.size() && i < m_Static.m_Models.size(); ++i)
         {
@@ -988,6 +989,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
 
             const LTWorldModelHeader& M = mdl[i];
             const bool  bMain = LTIsMainWorldBSP(M);
+            const bool twoSided = nWorldCull && IsTwoSidedBrush(M);
             const float* pVP  = bMain ? MVP : MVPBias;
             float Local[16], ModelMVP[16];
             if (pXform && pXform->GetModelTransform(M.m_sName, Local))
@@ -998,19 +1000,23 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 pt.Moved(1);
                 LT3D::Multiply(pVP, Local, ModelMVP);
                 LTMetal_SetDynLights(DynLightsIn(Local, pEye3, dlModel) ? &dlModel : 0);
+                if (twoSided) LTMetal_SetWorldCull(0);
                 for (size_t r = 0; r < sm.m_Runs.size(); ++r)
                     drawRun(ModelMVP, sm.m_Runs[r].m_pTex, sm.m_Runs[r].m_nFirst, sm.m_Runs[r].m_nCount, false);
+                if (twoSided) LTMetal_SetWorldCull(nWorldCull);
                 LTMetal_SetDynLights(bDynWorld ? &dlWorld : 0);
             }
             else if (!bMain)
             {
                 flushPending();
+                if (twoSided) LTMetal_SetWorldCull(0);
                 for (size_t r = 0; r < sm.m_Runs.size(); ++r)
                 {
                     const StaticRun& R = sm.m_Runs[r];
                     if (bIdx) drawRun(MVPBias, R.m_pTex, R.m_nIdxFirst, R.m_nIdxCount, true);
                     else      drawRun(MVPBias, R.m_pTex, R.m_nFirst, R.m_nCount, false);
                 }
+                if (twoSided) LTMetal_SetWorldCull(nWorldCull);
             }
             else
             {

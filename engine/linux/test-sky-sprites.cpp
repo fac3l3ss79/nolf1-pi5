@@ -5,11 +5,13 @@
 #include "ltworldrender.h"
 #include "ltfilemgr.h"
 #include "ltwindow.h"
+#include "../../NOLF/ClientShellDLL/SmokeEmission.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <cmath>
+#include <algorithm>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -74,6 +76,14 @@ static LTWorldModelHeader quad(const char* name,const char* tex,float z,float x,
     m.m_Polys.push_back(poly);m.m_nPolies=1;m.m_nSurfaces=1;m.m_nPoints=4;m.m_nVerts=4;m.m_nPlanes=1;
     return m;
 }
+struct LobbyTransforms: ILTWorldModelXform
+{
+    bool GetModelTransform(const std::string&, float* m) const override
+    {
+        for (int i=0;i<16;++i) m[i] = i%5==0 ? 1.0f : 0.0f;
+        return true;
+    }
+};
 struct SkyFlags: ILTWorldModelXform
 {
     bool GetModelTransform(const std::string&, float*) const override { return false; }
@@ -99,10 +109,28 @@ static void checkRGB(const Bytes& pixels,int w,int h,int r,int g,int b)
     if(abs(p[0]-r)>5||abs(p[1]-g)>5||abs(p[2]-b)>5)
     {fprintf(stderr,"expected %d,%d,%d; got %u,%u,%u\n",r,g,b,p[0],p[1],p[2]);abort();}
 }
+// Different frame rates must produce the same number of timed bursts, and
+// a multi-second stall must not create a burst storm.
+static void testSmokeTiming()
+{
+    auto count = [](int fps) {
+        float last = -0.07f;
+        int n = 0;
+        for (int i=0;i<=fps*10;++i)
+            n += NolfSmokeBursts(float(i)/fps,0.07f,last);
+        return n;
+    };
+    assert(count(21)==count(60));
+    assert(count(21)==143);
+    float last=0;
+    assert(NolfSmokeBursts(10.0f,0.01f,last)==16);
+    assert(NolfSmokeBursts(10.0f,0.01f,last)==0);
+}
 int main(int argc,char** argv){
     assert(argc==2);
+    testSmokeTiming();
     std::string dir=argv[1];
-    image(dir,"layer_a",255,0,255);image(dir,"layer_b",0,255,128);image(dir,"faint",0,255,32);
+    image(dir,"layer_a",255,0,255);image(dir,"layer_b",0,255,128);image(dir,"faint",0,255,32);image(dir,"red_faint",255,0,128);
     Bytes dat;u32(dat,66);u32(dat,48);u32(dat,0);dat.resize(48,0);u32(dat,4);
     // Reverse the pointer traversal order to prove numeric slot order.
     pointer(dat,"SECOND",2);pointer(dat,"First",1);sprite(dat,"First","layer_a.spr",100);sprite(dat,"Second","layer_b.spr",120);
@@ -153,6 +181,40 @@ int main(int argc,char** argv){
     SmokeBehindGlass smoke;
     scene.Render(pixels.data(),depth.data(),w,h,eye,at,1.1f,nullptr,&smoke);checkRGB(pixels,w,h,127,128,0);
     assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&smoke));checkRGB(pixels,w,h,127,128,0);
+    // The lobby compatibility rule must be limited to the two signs.
+    // Exercise both the cached opaque world and blended polygon passes.
+    Bytes lobbyDat;u32(lobbyDat,66);u32(lobbyDat,48);u32(lobbyDat,0);
+    lobbyDat.resize(48,0);u32(lobbyDat,0);write(dir+"/t01s02.dat",lobbyDat);
+    CLTWorldScene lobby;assert(lobby.Load(&fm,"t01s02.dat"));
+    auto& brushes=const_cast<std::vector<LTWorldModelHeader>&>(lobby.GetWorld().GetModels());
+    brushes.push_back(quad("RotatingWorldModel0","layer_a.dtx",40,0,0,20));
+    brushes.back().m_Surfaces[0].m_nFlags &= ~(1<<3);
+    brushes.push_back(quad("RotatingWorldModel1","red_faint.dtx",40,1000,0,20));
+    brushes.push_back(quad("OrdinaryBrush","layer_a.dtx",40,2000,0,20));
+    brushes.back().m_Surfaces[0].m_nFlags &= ~(1<<3);
+    // Match the polygon winding to its plane normal for the cached GPU pass.
+    for (auto& brush : brushes)
+        std::reverse(brush.m_Polys[0].m_Verts.begin(),brush.m_Polys[0].m_Verts.end());
+    LobbyTransforms moving;
+    for (int pass=0;pass<2;++pass)
+    for (int i=0;i<3;++i)
+    {
+        const ILTWorldModelXform* xf=pass ? &moving : nullptr;
+        const float x=1000.0f*i;
+        const float front[]={x,0,0},frontAt[]={x,0,1};
+        const float back[]={x,0,80},backAt[]={x,0,79};
+        const int r=i==1 ? 135 : 255,g=i==1 ? 8 : 0,b=i==1 ? 11 : 0;
+        lobby.Render(pixels.data(),depth.data(),w,h,front,frontAt,1.1f,xf);
+        checkRGB(pixels,w,h,r,g,b);
+        assert(lobby.RenderMetalOffscreen(pixels.data(),w,h,front,frontAt,1.1f,xf));
+        checkRGB(pixels,w,h,r,g,b);
+        lobby.Render(pixels.data(),depth.data(),w,h,back,backAt,1.1f,xf);
+        if (i<2) checkRGB(pixels,w,h,r,g,b);
+        else assert(pixels[(h/2*w+w/2)*4]<200);
+        assert(lobby.RenderMetalOffscreen(pixels.data(),w,h,back,backAt,1.1f,xf));
+        if (i<2) checkRGB(pixels,w,h,r,g,b);
+        else assert(pixels[(h/2*w+w/2)*4]<200);
+    }
     LTWindow_Close();
-    puts("PASS: sky slots, faint BSP alpha, runtime sky definition, per-object sky fog, and particles behind glass (CPU and GLES)");
+    puts("PASS: sky slots, faint BSP alpha, runtime sky definition, per-object sky fog, particles behind glass, selective two-sided brushes, and smoke timing (CPU and GLES)");
 }

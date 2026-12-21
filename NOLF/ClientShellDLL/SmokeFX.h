@@ -103,6 +103,10 @@ class CSmokeFX : public CBaseParticleSystemFX
 		HSTRING m_hstrTexture;			// Texture to sprite to use
 
         LTBOOL   m_bIgnoreWind;          // Ignore world wind
+#if defined(__linux__)
+        bool     m_bSmoothGraySmoke = false;
+        bool     m_bEmissionPaused = false;
+#endif
 };
 
 #endif // __SMOKE_FX_H__
