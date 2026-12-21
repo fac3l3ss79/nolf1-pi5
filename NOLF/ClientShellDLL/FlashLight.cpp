@@ -36,18 +36,10 @@ VarTrack	g_cvarFLServerUpdateTime;
 
 static LTBOOL NonSolidFilterFn(HOBJECT hTest, void *pUserData)
 {
-	if (ObjListFilterFn(hTest, pUserData))
-	{
-		// Ignore non-solid objects (even if ray-hit is true)...
-
-		uint32 dwFlags = g_pLTClient->GetObjectFlags(hTest);
-
-		if (!(dwFlags & FLAG_SOLID))
-		{
-			return LTFALSE;
-		}
-	}
-    return LTTRUE;
+    // Exclusions are a rejection, not permission to hit the player.
+    // The old branch returned TRUE when ObjListFilterFn returned FALSE.
+    if (!ObjListFilterFn(hTest, pUserData)) return LTFALSE;
+    return (g_pLTClient->GetObjectFlags(hTest) & FLAG_SOLID) != 0;
 }
 
 // ----------------------------------------------------------------------- //
@@ -223,10 +215,8 @@ void CFlashLight::Update()
 	qInfo.m_FilterFn = NonSolidFilterFn;
 	qInfo.m_pUserData = hFilterList;
 
-    if (g_pLTClient->IntersectSegment(&qInfo, &iInfo))
-	{
-		vEndPos = iInfo.m_Point;
-	}
+    const LTBOOL bHit = g_pLTClient->IntersectSegment(&qInfo, &iInfo);
+    if (bHit) vEndPos = iInfo.m_Point;
 
     m_fServerUpdateTimer += g_pGameClientShell->GetFrameTime();
 	if (m_fServerUpdateTimer > g_cvarFLServerUpdateTime.GetFloat())
@@ -247,7 +237,8 @@ void CFlashLight::Update()
 
     LTVector vDir = vEndPos - vPos;
     LTFLOAT fDist = vDir.Mag();
-	vDir.Norm();
+    if (fDist > 0.001f) vDir /= fDist;
+    else vDir.Init();
 
     LTFLOAT fLightRadius = g_cvarFLMinLightRadius.GetFloat() +
 		((g_cvarFLMaxLightRadius.GetFloat() - g_cvarFLMinLightRadius.GetFloat()) * fDist / g_cvarFLMaxLightDist.GetFloat());
@@ -259,10 +250,24 @@ void CFlashLight::Update()
 
     g_pLTClient->SetLightColor(m_hLight, vLightColor.x, vLightColor.y, vLightColor.z);
 
+#if defined(__linux__)
+    if (getenv("LT_FLASHTRACE"))
+    {
+        static unsigned nFrame = 0;
+        if ((nFrame++ % 60) == 0)
+        {
+            printf("[FLASH] hit=%d dist=%.1f radius=%.1f origin=(%.1f %.1f %.1f) end=(%.1f %.1f %.1f) beam=%g\n",
+                   (int)bHit, fDist, fLightRadius, vPos.x, vPos.y, vPos.z,
+                   vEndPos.x, vEndPos.y, vEndPos.z, g_cvarFLPolyBeam.GetFloat());
+            fflush(stdout);
+        }
+    }
+#endif
+
 
 	// Show the light beam...
 
-	if (g_cvarFLPolyBeam.GetFloat() > 0)
+	if (g_cvarFLPolyBeam.GetFloat() > 0 && fDist > 0.001f)
 	{
 		PLFXCREATESTRUCT pls;
 
@@ -336,6 +341,8 @@ void CFlashLight::Update()
 			m_LightBeam.Update();
 		}
 	}
+    else
+        m_LightBeam.SetFlags(m_LightBeam.GetFlags() & ~FLAG_VISIBLE);
 }
 
 // ----------------------------------------------------------------------- //

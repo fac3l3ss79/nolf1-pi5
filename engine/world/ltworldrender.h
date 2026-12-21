@@ -827,7 +827,7 @@ public:
     // a tool that inspects what is on screen has to ask the renderer, not
     // re-derive it. Returns false when object i is not a drawable sprite --
     // including when it asks not to be (`StartOn` false on 82 of them).
-    bool                ResolveObjectSprite(size_t i, LTSpriteDraw& out) const;
+    bool                ResolveObjectSprite(size_t i, LTSpriteDraw& out, bool bSky = false) const;
     // True when the game has hidden or removed world-file object i since the
     // level started (see LTWorldScene_SetLiveQuery). Both object passes ask.
     bool                HiddenNow(size_t i) const;
@@ -1189,6 +1189,19 @@ private:
     // first. No world pass draws any of them; the sky pass draws them all,
     // one over the other, from SkyView's camera.
     std::vector<const LTWorldModelHeader*>  m_SkyModels;
+    // A sky slot can hold a world brush OR a named level sprite.
+    struct SkySlot
+    {
+        const LTWorldModelHeader* m_pModel = nullptr;
+        int m_nSprite = -1;
+    };
+    std::vector<SkySlot> m_SkySlots;
+    bool IsSkySprite(size_t i) const
+    {
+        for (const auto& s : m_SkySlots)
+            if (s.m_nSprite >= 0 && (size_t)s.m_nSprite == i) return true;
+        return false;
+    }
     // The sky box's VIEW box (SetSkyDef's m_ViewMin/Max: SkyDims x
     // InnerPercent around the pointer), when a sky object set one.
     bool                                    m_bSkyDef = false;
@@ -1212,7 +1225,9 @@ private:
     // clears depth then, as the original drew its sky objects without one.
     struct SkyDraw
     {
-        const LTWorldModelHeader*       m_pModel;
+        const LTWorldModelHeader*       m_pModel = nullptr;
+        LTSpriteDraw                    m_Sprite;
+        float                           m_SpritePos[3] = {};
         std::vector<const LT3DTexture*> m_Tex;
         EGeomPass                       m_ePass;
         bool                            m_bOrdered;

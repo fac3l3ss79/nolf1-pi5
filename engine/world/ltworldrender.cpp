@@ -1054,9 +1054,9 @@ bool CLTWorldScene::ResolveObjectModel(size_t i, std::string& sModel,
     return m.m_bOK;
 }
 
-bool CLTWorldScene::ResolveObjectSprite(size_t i, LTSpriteDraw& out) const
+bool CLTWorldScene::ResolveObjectSprite(size_t i, LTSpriteDraw& out, bool bSky) const
 {
-    if (!LTSpritesEnabled()) return false;
+    if (!LTSpritesEnabled() || (!bSky && IsSkySprite(i))) return false;
 
     const std::vector<LTWorldObject>& obj = m_World.GetObjects();
     if (i >= obj.size()) return false;
@@ -1987,6 +1987,7 @@ void CLTWorldScene::DrawCanvases(const LT3DTarget& t, const float* pMVP,
         const LTCanvasPrim& p = (*pv)[i];
         LT3DCanvasState s;
         s.m_pTex     = p.m_sTexture.empty() ? 0 : GetTexture(p.m_sTexture, true);
+        if (!p.m_sTexture.empty() && !s.m_pTex) continue;
         s.m_bBlend   = p.m_bBlend;
         s.m_nSrc     = p.m_nSrc;
         s.m_nDst     = p.m_nDst;
@@ -2438,15 +2439,17 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
     // The engine keeps them in a slot array by index (AddObjectToSky) and
     // draws the slots in order; a SkyPointer adds its object a frame after a
     // DemoSkyWorldModel adds itself, so on a shared index the pointer wins.
-    // Names that match no world model (M01S03's `Moon`) add nothing, there
-    // as here. `SkyDims` set the sky box (SetSkyDef; the last one wins).
+    // A SkyPointer names an OBJECT, not necessarily a BSP. Resolve named
+    // sprites too (e.g. distant celestial bodies), and keep their slot order.
+    // SkyDims set the sky box (SetSkyDef; the last one wins).
     // LT_ONESKY=1 = the first SkyPointer's model alone, from its centre (old).
     {
         m_SkyModels.clear();
+        m_SkySlots.clear();
         m_bSkyDef = false;
         const std::vector<LTWorldObject>& obj = m_World.GetObjects();
         const std::vector<LTWorldModelHeader>& mdl = m_World.GetModels();
-        std::map<int, const LTWorldModelHeader*> slots;
+        std::map<int, SkySlot> slots;
         static const bool bOneSky = (getenv("LT_ONESKY") != 0);
         for (int nPass = 0; nPass < 2; ++nPass)         // DemoSky first, pointers after
             for (size_t i = 0; i < obj.size(); ++i)
@@ -2474,18 +2477,46 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
                 }
                 if (bOneSky && bDemo) continue;
                 if (!pN || pN->m_sString.empty()) continue;
+                SkySlot slot;
                 for (size_t m = 0; m < mdl.size(); ++m)
-                    if (mdl[m].m_sName == pN->m_sString)
-                    { slots[pI ? pI->m_nInt : 0] = &mdl[m]; break; }
+                    if (strcasecmp(mdl[m].m_sName.c_str(), pN->m_sString.c_str()) == 0)
+                    { slot.m_pModel = &mdl[m]; break; }
+                if (!slot.m_pModel && bPtr && !bOneSky)
+                    for (size_t j = 0; j < obj.size(); ++j)
+                    {
+                        if (strcasecmp(obj[j].GetName(), pN->m_sString.c_str()) != 0) continue;
+                        LTSpriteDraw sd;
+                        if (ResolveObjectSpriteFile(j, sd, nullptr))
+                        { slot.m_nSprite = (int)j; break; }
+                    }
+                if (slot.m_pModel || slot.m_nSprite >= 0)
+                    slots[pI ? pI->m_nInt : 0] = slot;
+                else if (getenv("LT_SKYTRACE"))
+                    printf("[SKY] unresolved slot %d: %s\n", pI ? pI->m_nInt : 0, pN->m_sString.c_str());
             }
-        for (std::map<int, const LTWorldModelHeader*>::iterator it = slots.begin(); it != slots.end(); ++it)
-            if (!IsSkyModel(it->second)) m_SkyModels.push_back(it->second);
+        for (const auto& p : slots)
+        {
+            const SkySlot& slot = p.second;
+            if (slot.m_pModel)
+            {
+                if (IsSkyModel(slot.m_pModel)) continue;
+                m_SkyModels.push_back(slot.m_pModel);
+            }
+            else if (IsSkySprite((size_t)slot.m_nSprite)) continue;
+            m_SkySlots.push_back(slot);
+            if (getenv("LT_SKYTRACE"))
+                printf("[SKY] slot %d: %s (%s)\n", p.first,
+                       slot.m_pModel ? slot.m_pModel->m_sName.c_str() : obj[slot.m_nSprite].GetName(),
+                       slot.m_pModel ? "BSP" : "sprite");
+        }
         m_pSky = m_SkyModels.empty() ? 0 : m_SkyModels[0];
         if (bOneSky) printf("[LT3D] LT_ONESKY=1 -- the first SkyPointer's model is the whole sky, from its centre (old)\n");
-        if (!m_SkyModels.empty())
+        if (!m_SkySlots.empty())
         {
-            printf("[LT3D] sky: %zu object(s) --", m_SkyModels.size());
-            for (size_t k = 0; k < m_SkyModels.size(); ++k) printf(" %s", m_SkyModels[k]->m_sName.c_str());
+            printf("[LT3D] sky: %zu object(s) --", m_SkySlots.size());
+            for (const auto& slot : m_SkySlots)
+                printf(" %s%s", slot.m_pModel ? slot.m_pModel->m_sName.c_str() : obj[slot.m_nSprite].GetName(),
+                       slot.m_pModel ? "" : " (sprite)");
             if (m_bSkyDef)
                 printf("; seen from (%.0f %.0f %.0f)..(%.0f %.0f %.0f)", m_SkyViewMin[0], m_SkyViewMin[1],
                        m_SkyViewMin[2], m_SkyViewMax[0], m_SkyViewMax[1], m_SkyViewMax[2]);
@@ -2548,23 +2579,64 @@ void CLTWorldScene::SkyView(const float* pEye3, float* pPos3, float* pNear, floa
         const float d = sqrtf(d2);
         if (d > fFar) fFar = d;
     }
-    *pFar  = fFar * 2.0f;
+    // A very distant sprite must not push the near plane through the
+    // existing skybox. Only extend the far plane for new sprite layers.
     *pNear = fFar * 0.0005f + 0.1f;
+    const auto& obj = m_World.GetObjects();
+    for (const auto& slot : m_SkySlots)
+    {
+        if (slot.m_nSprite < 0) continue;
+        float pos[3], q[4];
+        if (!obj[slot.m_nSprite].GetPos(pos)) continue;
+        LTWorldScene_LivePose(slot.m_nSprite, pos, q);
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k)
+        { const float d = pos[k] - pPos3[k]; d2 += d*d; }
+        fFar = std::max(fFar, sqrtf(d2));
+    }
+    *pFar  = fFar * 2.0f;
 }
 
 
 void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out)
 {
     out.clear();
-    for (size_t i = 0; i < m_SkyModels.size(); ++i)
+    const auto& obj = m_World.GetObjects();
+    for (const auto& slot : m_SkySlots)
     {
-        const LTWorldModelHeader& M = *m_SkyModels[i];
+        if (slot.m_nSprite >= 0)
+        {
+            SkyDraw d{};
+            const size_t i = (size_t)slot.m_nSprite;
+            if (!ResolveObjectSprite(i, d.m_Sprite, true) ||
+                !obj[i].GetPos(d.m_SpritePos)) continue;
+            LTWorldScene_LivePose(i, d.m_SpritePos, d.m_Sprite.m_Quat);
+            // Keep sky sprites at their authored sky position, rather than
+            // pulling them toward the camera using the world depth bias.
+            d.m_Sprite.m_bZBias = false;
+            if (const auto* p = obj[i].Find("Rotatable"))
+                d.m_Sprite.m_bRotatable = p->m_bBool;
+            d.m_bOrdered = true;
+            d.m_bLast = true;
+            if (getenv("LT_SKYTRACE"))
+            {
+                static std::set<std::string> seen;
+                if (seen.insert(d.m_Sprite.m_sSprite).second)
+                    printf("[SKY] sprite %s: %s pos=(%.0f %.0f %.0f) scale=%.2f/%.2f alpha=%.2f\n",
+                           obj[i].GetName(), d.m_Sprite.m_sSprite.c_str(),
+                           d.m_SpritePos[0], d.m_SpritePos[1], d.m_SpritePos[2],
+                           d.m_Sprite.m_fScaleX, d.m_Sprite.m_fScaleY, d.m_Sprite.m_fAlpha);
+            }
+            out.push_back(std::move(d));
+            continue;
+        }
+        const LTWorldModelHeader& M = *slot.m_pModel;
         if (!M.m_bBodyParsed || !Drawable(M, pXform)) continue;
         float fObjAlpha = 1.0f;
         const bool bObjAlpha = ModelObjectAlpha(M, pXform, &fObjAlpha);
         if (bObjAlpha && fObjAlpha <= 0.0f) continue;
 
-        SkyDraw d;
+        SkyDraw d{};
         d.m_pModel = &M;
         d.m_bHasLocal = pXform && pXform->GetModelTransform(M.m_sName, d.m_Local);
         d.m_bLast = false;
@@ -5529,7 +5601,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     // sky objects in index order with the depth buffer off, so each later one
     // covers the earlier; here each keeps its own depth and the buffer is
     // cleared between them.
-    if (m_pSky && LTSkyEnabled())
+    if (!m_SkySlots.empty() && LTSkyEnabled())
     {
         float sc[3], fNear, fFar;
         SkyView(pEye3, sc, &fNear, &fFar);
@@ -5560,8 +5632,14 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
             float LM[16];
             const float* pM = SMVP;
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
-            DrawModel(t, pM, *D.m_pModel, D.m_Tex, st,
-                      D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, sc) : 0, 0, D.m_ePass);
+            if (D.m_pModel)
+                DrawModel(t, pM, *D.m_pModel, D.m_Tex, st,
+                          D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, sc) : 0, 0, D.m_ePass);
+            else
+            {
+                const float fwd[3] = {-SV[8], -SV[9], -SV[10]};
+                DrawSpriteQuad(t, SMVP, D.m_Sprite, D.m_SpritePos, SV, SV+4, fwd, sc, st, nullptr);
+            }
             if (D.m_bLast) LT3D::ClearDepth(t);
         }
         t.m_bFog = false;

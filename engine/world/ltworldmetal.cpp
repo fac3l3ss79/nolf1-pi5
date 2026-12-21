@@ -742,7 +742,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     // ---- pass 1: the sky, from its own centre -------------------------- //
     // Every sky object, one over the other, from SkyView's camera -- the
     // software path's rule (5fd).
-    if (m_pSky && LTSkyEnabled())
+    if (!m_SkySlots.empty() && LTSkyEnabled())
     {
         float c[3], fNear, fFar;
         SkyView(pEye3, c, &fNear, &fFar);
@@ -783,8 +783,14 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
             batch.SetMVP(pM);
             batch.SetOrdered(D.m_bOrdered);
-            DrawModel(dummy, pM, *D.m_pModel, D.m_Tex, st,
-                      D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, c) : 0, &batch, D.m_ePass);
+            if (D.m_pModel)
+                DrawModel(dummy, pM, *D.m_pModel, D.m_Tex, st,
+                          D.m_bOrdered ? BuildBackToFrontOrder(*D.m_pModel, c) : 0, &batch, D.m_ePass);
+            else
+            {
+                const float fwd[3] = {-SV[8], -SV[9], -SV[10]};
+                DrawSpriteQuad(dummy, SMVP, D.m_Sprite, D.m_SpritePos, SV, SV+4, fwd, c, st, &batch);
+            }
             batch.Flush(m_MetalTex);
             batch.SetOrdered(false);
             if (D.m_bLast) LTMetal_ClearDepth();
@@ -2145,18 +2151,22 @@ void CLTWorldScene::DrawCanvasesMetal(const float* pMVP, const ILTWorldDynamicOb
         // the frame it draws, after the frame's upload of the cache has run.
         unsigned int nTex = 0;
         if (!p.m_sTexture.empty())
-            if (const LT3DTexture* pT = GetTexture(p.m_sTexture, true))
+        {
+            nTex = EnsureGPUTexture(m_MetalTex, GetTexture(p.m_sTexture, true));
+            if (!nTex)
             {
-                std::map<const LT3DTexture*, unsigned int>::const_iterator h = m_MetalTex.find(pT);
-                if (h != m_MetalTex.end()) nTex = h->second;
-                else if (pT->m_pRGBA && pT->m_Width > 0 && pT->m_Height > 0)
+                // A failed textured beam must not become an untextured
+                // additive white strip. Real untextured primitives (rain,
+                // debug lines) continue to use the white texture.
+                if (getenv("LT_CANVASTRACE"))
                 {
-                    const unsigned char* pLv[1] = { pT->m_pRGBA };
-                    const int w[1] = { pT->m_Width }, hh[1] = { pT->m_Height };
-                    nTex = LTMetal_CreateTexture(pLv, w, hh, 1, false, 0.5f);
-                    m_MetalTex[pT] = nTex;
+                    static std::set<std::string> missing;
+                    if (missing.insert(p.m_sTexture).second)
+                        fprintf(stderr, "[CANVAS] texture unavailable: %s\n", p.m_sTexture.c_str());
                 }
+                continue;
             }
+        }
 
         LTMetalCanvasState s;
         s.m_bBlend   = p.m_bBlend;

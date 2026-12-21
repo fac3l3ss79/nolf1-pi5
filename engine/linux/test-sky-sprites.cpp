@@ -1,0 +1,74 @@
+// Asset-free world-rendering regression: a SkyPointer can target a sprite,
+// and the later slot overlays the earlier one independently of camera XYZ.
+#include "windows.h"
+#include "lithtech.h"
+#include "ltworldrender.h"
+#include "ltfilemgr.h"
+#include "ltwindow.h"
+#include <cassert>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <cmath>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using Bytes=std::vector<unsigned char>;
+static void u16(Bytes& b, unsigned v){ b.push_back(v&255); b.push_back((v>>8)&255); }
+static void u32(Bytes& b, unsigned v){ u16(b,v); u16(b,v>>16); }
+static void f32(Bytes& b, float v){ uint32_t i; memcpy(&i,&v,4); u32(b,i); }
+static void str(Bytes& b,const std::string& s){ u16(b,s.size()); b.insert(b.end(),s.begin(),s.end()); }
+static void prop(Bytes& b,const char* name,int type,const Bytes& data){
+    str(b,name); b.push_back(type); u32(b,0); u16(b,data.size()); b.insert(b.end(),data.begin(),data.end());
+}
+static Bytes string(const char* x){Bytes b; str(b,x); return b;}
+static Bytes scalar(float x){Bytes b; f32(b,x); return b;}
+static Bytes vector(float x,float y,float z){Bytes b; f32(b,x); f32(b,y); f32(b,z); return b;}
+static void obj(Bytes& b,const char* cls,unsigned n,const Bytes& p){
+    Bytes o;str(o,cls);u32(o,n);o.insert(o.end(),p.begin(),p.end());u16(b,o.size());b.insert(b.end(),o.begin(),o.end());
+}
+static void pointer(Bytes& b,const char* target,int index){
+    Bytes p;prop(p,"SkyObjectName",0,string(target));prop(p,"Index",6,scalar(index));obj(b,"SkyPointer",2,p);
+}
+static void sprite(Bytes& b,const char* name,const char* filename,float z){
+    Bytes p;prop(p,"Name",0,string(name));prop(p,"Filename",0,string(filename));prop(p,"Pos",1,vector(0,0,z));
+    prop(p,"ScaleX",3,scalar(2));prop(p,"ScaleY",3,scalar(2));prop(p,"Glow",5,{0});
+    prop(p,"ZBias",5,{0});prop(p,"Additive",5,{0});obj(b,"ScaleSprite",8,p);
+}
+static void write(const std::string& path,const Bytes& b){
+    std::ofstream f(path,std::ios::binary);f.write((const char*)b.data(),b.size());assert(f.good());
+}
+static void image(const std::string& dir,const char* stem,unsigned char r,unsigned char g,unsigned char a){
+    Bytes tex;u32(tex,0);u32(tex,(uint32_t)-5);u16(tex,16);u16(tex,16);u16(tex,1);u16(tex,0);tex.resize(164,0);
+    for(int i=0;i<16*16;i++){tex.push_back(0);tex.push_back(g);tex.push_back(r);tex.push_back(a);}
+    std::string file=std::string(stem)+".dtx";write(dir+"/"+file,tex);
+    Bytes spr;u32(spr,1);u32(spr,1);u32(spr,0);u32(spr,0);u32(spr,0);str(spr,file);write(dir+"/"+stem+".spr",spr);
+}
+static void check(const Bytes& pixels,int w,int h){
+    const auto* p=&pixels[(h/2*w+w/2)*4]; // 50% green on top of red
+    if(abs(p[0]-127)>4 || abs(p[1]-128)>4 || p[2]>4){
+        fprintf(stderr,"unexpected sky pixel: %u,%u,%u\n",p[0],p[1],p[2]);abort();
+    }
+}
+int main(int argc,char** argv){
+    assert(argc==2);
+    std::string dir=argv[1];
+    image(dir,"layer_a",255,0,255);image(dir,"layer_b",0,255,128);
+    Bytes dat;u32(dat,66);u32(dat,48);u32(dat,0);dat.resize(48,0);u32(dat,4);
+    // Reverse the pointer traversal order to prove numeric slot order.
+    pointer(dat,"SECOND",2);pointer(dat,"First",1);sprite(dat,"First","layer_a.spr",100);sprite(dat,"Second","layer_b.spr",120);
+    write(dir+"/sky.dat",dat);
+    CLTFileMgr fm;assert(fm.AddTree(dir.c_str()));
+    CLTWorldScene scene;assert(scene.Load(&fm,"sky.dat"));
+    LTSpriteDraw sd;assert(!scene.ResolveObjectSprite(2,sd));assert(!scene.ResolveObjectSprite(3,sd));
+    assert(scene.ResolveObjectSprite(2,sd,true));assert(scene.ResolveObjectSprite(3,sd,true));
+    const int w=96,h=64; Bytes pixels(w*h*4);std::vector<float> depth(w*h);
+    const float eye[]={1000,0,0},at[]={1000,0,1};
+    scene.Render(pixels.data(),depth.data(),w,h,eye,at,1.1f);check(pixels,w,h);
+    setenv("LT_WINDOW","1",1);setenv("LT_GLES","1",1);setenv("LT_FULLSCREEN","0",1);
+    assert(LTWindow_Open(w,h,"Sky sprites regression"));
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f));check(pixels,w,h);
+    LTWindow_Close();
+    puts("PASS: named sprite sky slots, numeric order, alpha blending, no duplicate world draw (CPU and GLES)");
+}
