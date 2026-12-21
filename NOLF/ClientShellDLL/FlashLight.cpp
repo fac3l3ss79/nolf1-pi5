@@ -198,7 +198,16 @@ void CFlashLight::Update()
     HLOCALOBJ hPlayerObj = g_pLTClient->GetClientObject();
 	if (!hPlayerObj) return;
 
-    HOBJECT hFilterList[] = {hPlayerObj, g_pGameClientShell->GetMoveMgr()->GetObject(), LTNULL};
+    // Exclude the emitter too, and do not terminate the filter early if
+    // the local movement proxy is absent during a cinematic.
+    HOBJECT hFilterList[4];
+    unsigned nFilter = 0;
+    hFilterList[nFilter++] = hPlayerObj;
+    HOBJECT hMover = g_pGameClientShell->GetMoveMgr()->GetObject();
+    if (hMover) hFilterList[nFilter++] = hMover;
+    HOBJECT hEmitter = GetEmitterObject();
+    if (hEmitter) hFilterList[nFilter++] = hEmitter;
+    hFilterList[nFilter] = LTNULL;
 
 	IntersectQuery qInfo;
 	IntersectInfo iInfo;

@@ -581,6 +581,7 @@ public:
     // model that must be drawn that way; then every pass handles it with
     // LTWorldModelAlpha below. Default: none (walk mode has no server).
     virtual bool GetModelAlpha(const std::string& /*sName*/, float* /*pAlpha*/) const { return false; }
+    virtual bool IsModelFogDisabled(const std::string& /*sName*/) const { return false; }
 };
 
 // ⚠️ WHERE TRIANGLES GO. The software rasteriser is not the only possible
@@ -1253,6 +1254,7 @@ private:
         bool                            m_bHasLocal;
         float                           m_Local[16];
         bool                            m_bLast;
+        bool                            m_bNoFog = false;
     };
     void                SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out);
     std::map<std::string, CachedTex*>       m_Textures;

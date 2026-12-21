@@ -2089,6 +2089,13 @@ private:
         LTRESULT GetSocket(HOBJECT hObj, char* pSocketName, HMODELSOCKET& hSocket) override
         {
             LTIMPL("ILTModel::GetSocket");
+            // Replicated NPCs are drawn with the authoritative server pose, not
+            // the client scene's (usually unanimated) replica.
+            if (!getenv("LT_LEGACY_CLIENT_SOCKETS"))
+                if (void* server = LTReplicate_ServerOf((void*)hObj))
+                    if (ILTServer* host = LTServerHost_GetServer())
+                        if (ILTModel* model = host->GetModelLT())
+                            return model->GetSocket((HOBJECT)server, pSocketName, hSocket);
             int n = LTScene_FindSocket(hObj, pSocketName);
             if (n < 0) return LT_ERROR;
             hSocket = (HMODELSOCKET)n;
@@ -2098,6 +2105,23 @@ private:
                                     LTransform& transform, LTBOOL bWorldSpace) override
         {
             LTIMPL("ILTModel::GetSocketTransform");
+            if (!getenv("LT_LEGACY_CLIENT_SOCKETS"))
+                if (void* server = LTReplicate_ServerOf((void*)hObj))
+                    if (ILTServer* host = LTServerHost_GetServer())
+                        if (ILTModel* model = host->GetModelLT())
+                        {
+                            const LTRESULT result = model->GetSocketTransform((HOBJECT)server, hSocket, transform, bWorldSpace);
+                            if (getenv("LT_SOCKTRACE") && result == LT_OK)
+                            {
+                                static unsigned n = 0;
+                                if (n++ % 60 == 0)
+                                    printf("[SOCK] replicated server pose socket=%u world=%d pos=(%.1f %.1f %.1f) quat=(%.3f %.3f %.3f %.3f)\n",
+                                        (unsigned)hSocket, (int)bWorldSpace,
+                                        transform.m_Pos.x,transform.m_Pos.y,transform.m_Pos.z,
+                                        transform.m_Rot.m_Quat[0],transform.m_Rot.m_Quat[1],transform.m_Rot.m_Quat[2],transform.m_Rot.m_Quat[3]);
+                            }
+                            return result;
+                        }
             float p[3] = { 0, 0, 0 }, q[4] = { 0, 0, 0, 1 };
             if (!LTScene_GetSocketTransform(hObj, (int)hSocket, bWorldSpace ? 1 : 0, p, q))
                 return LT_ERROR;

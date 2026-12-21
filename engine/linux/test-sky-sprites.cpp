@@ -74,6 +74,11 @@ static LTWorldModelHeader quad(const char* name,const char* tex,float z,float x,
     m.m_Polys.push_back(poly);m.m_nPolies=1;m.m_nSurfaces=1;m.m_nPoints=4;m.m_nVerts=4;m.m_nPlanes=1;
     return m;
 }
+struct SkyFlags: ILTWorldModelXform
+{
+    bool GetModelTransform(const std::string&, float*) const override { return false; }
+    bool IsModelFogDisabled(const std::string& name) const override { return name == "SyntheticMoon"; }
+};
 struct SmokeBehindGlass: ILTWorldDynamicObjects
 {
     LTDynamicParticle part{{1000,0,70},12,{255,255,255},1};
@@ -127,11 +132,27 @@ int main(int argc,char** argv){
     const float skyEye[]={0,0,0},skyAt[]={0,0,1};
     scene.Render(pixels.data(),depth.data(),w,h,skyEye,skyAt,1.1f);checkRGB(pixels,w,h,111,144,0);
     assert(scene.RenderMetalOffscreen(pixels.data(),w,h,skyEye,skyAt,1.1f));checkRGB(pixels,w,h,111,144,0);
+    // A fully fogged sky should still show an explicitly fog-disabled
+    // moon. Its alpha must remain intact on CPU and GLES.
+    LTFogState worldFog, skyFog;
+    skyFog.m_bOn=true; skyFog.m_fNear=0; skyFog.m_fFar=1; skyFog.m_RGB[2]=255;
+    scene.SetFog(worldFog,skyFog);
+    SkyFlags flags;
+    scene.Render(pixels.data(),depth.data(),w,h,skyEye,skyAt,1.1f,&flags);checkRGB(pixels,w,h,0,32,223);
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,skyEye,skyAt,1.1f,&flags));checkRGB(pixels,w,h,0,32,223);
+    // Without FLAG_FOGDISABLE, the exact same layer obeys sky fog.
+    scene.Render(pixels.data(),depth.data(),w,h,skyEye,skyAt,1.1f);checkRGB(pixels,w,h,0,0,255);
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,skyEye,skyAt,1.1f));checkRGB(pixels,w,h,0,0,255);
+    setenv("LT_NOSKYFOG","1",1);
+    scene.Render(pixels.data(),depth.data(),w,h,skyEye,skyAt,1.1f);checkRGB(pixels,w,h,111,144,0);
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,skyEye,skyAt,1.1f));checkRGB(pixels,w,h,111,144,0);
+    unsetenv("LT_NOSKYFOG");
+    scene.SetFog(worldFog,worldFog);
     // Steam is red, glass is green/50%. Glass must be composited AFTER
     // steam, not hidden by it. Test the actual shared alpha queue.
     SmokeBehindGlass smoke;
     scene.Render(pixels.data(),depth.data(),w,h,eye,at,1.1f,nullptr,&smoke);checkRGB(pixels,w,h,127,128,0);
     assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&smoke));checkRGB(pixels,w,h,127,128,0);
     LTWindow_Close();
-    puts("PASS: sky slots, faint BSP alpha, runtime sky definition, and particles behind glass (CPU and GLES)");
+    puts("PASS: sky slots, faint BSP alpha, runtime sky definition, per-object sky fog, and particles behind glass (CPU and GLES)");
 }

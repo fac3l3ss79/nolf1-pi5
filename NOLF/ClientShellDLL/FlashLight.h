@@ -38,6 +38,7 @@ class CFlashLight
 		virtual void GetLightPositions(LTVector & vStartPos, LTVector & vEndPos, LTVector & vUOffset, LTVector & vROffset) = 0;
 
 		virtual LTBOOL UpdateServer() { return LTTRUE; }
+		virtual HOBJECT GetEmitterObject() const { return LTNULL; }
 
 	private :
 
@@ -75,6 +76,7 @@ class CFlashLightAI : public CFlashLight
 		void GetLightPositions(LTVector & vStartPos, LTVector & vEndPos, LTVector & vUOffset, LTVector & vROffset);
 
 		LTBOOL UpdateServer() { return LTFALSE; }
+		HOBJECT GetEmitterObject() const { return m_hAI; }
 
 	protected :
 

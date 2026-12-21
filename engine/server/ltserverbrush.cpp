@@ -87,6 +87,7 @@ namespace
     // alpha, for the visible brush objects drawn translucent by it. See
     // ILTWorldModelXform::GetModelAlpha and BrushAlphaOf. Usually empty.
     std::map<std::string, float>       g_Alpha;
+    std::set<std::string>              g_NoFog; // live brushes with FLAG_FOGDISABLE
 
     // LT_NOBRUSHALPHA=1 -- brushes ignore their object's alpha, as before.
     bool NoBrushAlpha()
@@ -219,6 +220,11 @@ namespace
             return g_Hidden.count(sName) != 0;
         }
 
+        bool IsModelFogDisabled(const std::string& sName) const override
+        {
+            return g_NoFog.count(sName) != 0;
+        }
+
         bool GetModelAlpha(const std::string& sName, float* pAlpha) const override
         {
             if (g_Alpha.empty()) return false;
@@ -251,6 +257,7 @@ void LTServerBrush_Reset()
     g_BrushObjects.clear();
     g_Hidden.clear();
     g_Alpha.clear();
+    g_NoFog.clear();
     g_Dyn.clear();
     g_bDynLive = false;
     g_nMoved = 0;
@@ -499,6 +506,7 @@ void LTServerBrush_Build(const CLTWorld& world)
 
 void LTServerBrush_UpdateVisibility()
 {
+    g_NoFog.clear();
     if (g_BrushObjects.empty()) { g_Hidden.clear(); g_Alpha.clear(); return; }
 
     std::set<std::string> visible;      // upper-case names of VISIBLE live objects
@@ -508,6 +516,11 @@ void LTServerBrush_UpdateVisibility()
     {
         const SRec* p = CLTServerObjects::FromHandle(g_Live[i]);
         if (p->m_Type != OT_WORLDMODEL && p->m_Type != OT_CONTAINER) continue;
+        if (p->m_Flags & FLAG_FOGDISABLE)
+        {
+            const auto m = g_BrushObjects.find(Upper(p->m_sName));
+            if (m != g_BrushObjects.end()) g_NoFog.insert(m->second);
+        }
         if (!(p->m_Flags & FLAG_VISIBLE)) continue;
         visible.insert(Upper(p->m_sName));
         float a;

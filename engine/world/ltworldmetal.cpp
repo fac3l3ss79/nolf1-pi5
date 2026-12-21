@@ -770,7 +770,17 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
 
         // The sky fogs with its own distances -- the software path's rule
         // (ltworldrender.cpp). Batched draws take the fog at Flush.
-        LTMetal_SetFog(m_FogSky.m_bOn, m_FogSky.m_fNear, m_FogSky.m_fFar, m_FogSky.m_RGB);
+        const bool bSkyFog = m_FogSky.m_bOn && !getenv("LT_NOSKYFOG");
+        bool bTraceSky = false;
+        if (getenv("LT_SKYTRACE") && !m_bReflecting)
+        {
+            static unsigned n = 0;
+            bTraceSky = n++ % 300 == 0;
+            if (bTraceSky)
+                printf("[SKY] eye=(%.1f %.1f %.1f) dir=(%.2f %.2f %.2f) clip=%.1f..%.1f fog=%d %.1f..%.1f rgb=(%.0f %.0f %.0f)\n",
+                    c[0],c[1],c[2],at[0]-c[0],at[1]-c[1],at[2]-c[2],fNear,fFar,
+                    bSkyFog,m_FogSky.m_fNear,m_FogSky.m_fFar,m_FogSky.m_RGB[0],m_FogSky.m_RGB[1],m_FogSky.m_RGB[2]);
+        }
         std::vector<SkyDraw> draws;
         SkyDraws(pXform, draws);
         // Ordered runs draw from inside Tri(), with the handles they hold.
@@ -778,6 +788,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         for (size_t d = 0; d < draws.size(); ++d)
         {
             const SkyDraw& D = draws[d];
+            LTMetal_SetFog(bSkyFog && !D.m_bNoFog, m_FogSky.m_fNear, m_FogSky.m_fFar, m_FogSky.m_RGB);
+            const int nBefore = st.m_nWorldTris;
             float LM[16];
             const float* pM = SMVP;
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
@@ -792,6 +804,9 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 DrawSpriteQuad(dummy, SMVP, D.m_Sprite, D.m_SpritePos, SV, SV+4, fwd, c, st, &batch);
             }
             batch.Flush(m_MetalTex);
+            if (bTraceSky && D.m_pModel)
+                printf("[SKY] draw %s tris=%d fog=%d moved=%d\n", D.m_pModel->m_sName.c_str(),
+                    st.m_nWorldTris-nBefore,bSkyFog && !D.m_bNoFog,D.m_bHasLocal);
             batch.SetOrdered(false);
             if (D.m_bLast) LTMetal_ClearDepth();
         }

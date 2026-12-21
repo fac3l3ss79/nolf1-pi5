@@ -2773,6 +2773,8 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
             // Keep sky sprites at their authored sky position, rather than
             // pulling them toward the camera using the world depth bias.
             d.m_Sprite.m_bZBias = false;
+            d.m_bNoFog = d.m_Sprite.m_bNoFog;
+            if (const auto* p = obj[i].Find("FogDisable")) d.m_bNoFog = p->m_bBool;
             if (const auto* p = obj[i].Find("Rotatable"))
                 d.m_Sprite.m_bRotatable = p->m_bBool;
             d.m_bOrdered = true;
@@ -2800,6 +2802,16 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
 
         SkyDraw d{};
         d.m_pModel = &M;
+        // SkyPointer keeps the world model in a different pass, but its
+        // live object flags still apply. Moon and MoonFlare author this.
+        d.m_bNoFog = pXform && pXform->IsModelFogDisabled(M.m_sName);
+        if (!pXform)
+            for (const auto& o : obj)
+                if (!strcasecmp(o.GetName(), M.m_sName.c_str()))
+                {
+                    if (const auto* f = o.Find("FogDisable")) d.m_bNoFog = f->m_bBool;
+                    break;
+                }
         d.m_bHasLocal = pXform && pXform->GetModelTransform(M.m_sName, d.m_Local);
         d.m_bLast = false;
         d.m_Tex.assign(M.m_Textures.size(), (const LT3DTexture*)0);
@@ -2844,9 +2856,11 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
             static std::set<std::string> seen;
             if (seen.insert(M.m_sName).second)
             {
-                printf("[SKY] BSP %s: %zu polygons, %zu textures, registered=%d hidden=%d alpha=%.3f bounds=(%.0f %.0f %.0f)..(%.0f %.0f %.0f)\n",
-                    M.m_sName.c_str(),M.m_Polys.size(),M.m_Textures.size(),slot.m_bRegistered,bHidden,fObjAlpha,
+                printf("[SKY] BSP %s: %zu polygons, %zu textures, registered=%d hidden=%d alpha=%.3f nofog=%d bounds=(%.0f %.0f %.0f)..(%.0f %.0f %.0f)\n",
+                    M.m_sName.c_str(),M.m_Polys.size(),M.m_Textures.size(),slot.m_bRegistered,bHidden,fObjAlpha,d.m_bNoFog,
                     M.m_Min[0],M.m_Min[1],M.m_Min[2],M.m_Max[0],M.m_Max[1],M.m_Max[2]);
+                for (const auto& sf : M.m_Surfaces)
+                    printf("[SKY]   surface tex=%u flags=0x%08x\n", sf.m_nTexture, sf.m_nFlags);
                 for(size_t k=0;k<M.m_Textures.size();++k)
                 {
                     const auto* tex=d.m_Tex[k];
@@ -5821,7 +5835,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         // The sky fogs with ITS OWN distances (donor d3d_drawsky.cpp sets
         // D3DRS_FOGSTART/END from SkyFogNearZ/FarZ around the sky draw),
         // measured in the sky box's own units.
-        t.m_bFog = m_FogSky.m_bOn;
+        const bool bSkyFog = m_FogSky.m_bOn && !getenv("LT_NOSKYFOG");
         t.m_fFogNear = m_FogSky.m_fNear; t.m_fFogFar = m_FogSky.m_fFar;
         for (int k = 0; k < 3; ++k) t.m_FogRGB[k] = m_FogSky.m_RGB[k];
         std::vector<SkyDraw> draws;
@@ -5829,6 +5843,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         for (size_t d = 0; d < draws.size(); ++d)
         {
             const SkyDraw& D = draws[d];
+            t.m_bFog = bSkyFog && !D.m_bNoFog;
             float LM[16];
             const float* pM = SMVP;
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
