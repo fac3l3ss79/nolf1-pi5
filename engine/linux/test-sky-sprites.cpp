@@ -51,10 +51,53 @@ static void check(const Bytes& pixels,int w,int h){
         fprintf(stderr,"unexpected sky pixel: %u,%u,%u\n",p[0],p[1],p[2]);abort();
     }
 }
+// Build minimal in-memory brush geometry after the original parser/slot
+// fixture has loaded. No shipped levels or textures are required.
+static LTWorldModelHeader quad(const char* name,const char* tex,float z,float x,float y,float half)
+{
+    LTWorldModelHeader m{};
+    m.m_sName=name;m.m_nInfoFlags=2;m.m_bBodyParsed=true;
+    m.m_Textures.push_back(tex);
+    m.m_Min[0]=x-half;m.m_Max[0]=x+half;
+    m.m_Min[1]=y-half;m.m_Max[1]=y+half;
+    m.m_Min[2]=m.m_Max[2]=z;
+    LTWorldSurface surf{};surf.m_P[0]=1;surf.m_Q[1]=1;surf.m_nFlags=(1<<3)|(1<<5);
+    m.m_Surfaces.push_back(surf);
+    LTWorldPlane plane{};plane.m_Normal[2]=-1;plane.m_Dist=-z;m.m_Planes.push_back(plane);
+    LTWorldPoly poly{};poly.m_nLMTexel=-1;
+    for (int i=0;i<4;i++)
+    {
+        LTWorldPoint pt{};pt.m_Pos[0]=x+((i==0||i==3)?-half:half);
+        pt.m_Pos[1]=y+(i<2?-half:half);pt.m_Pos[2]=z;m.m_Points.push_back(pt);
+        LTWorldPolyVert v{};v.m_nPoint=i;v.m_RGB[0]=v.m_RGB[1]=v.m_RGB[2]=255;poly.m_Verts.push_back(v);
+    }
+    m.m_Polys.push_back(poly);m.m_nPolies=1;m.m_nSurfaces=1;m.m_nPoints=4;m.m_nVerts=4;m.m_nPlanes=1;
+    return m;
+}
+struct SmokeBehindGlass: ILTWorldDynamicObjects
+{
+    LTDynamicParticle part{{1000,0,70},12,{255,255,255},1};
+    unsigned Count() const override { return 0; }
+    bool Get(unsigned,LTDynamicModel&) const override {return false;}
+    unsigned ParticleSystemCount() const override { return 1; }
+    bool GetParticleSystem(unsigned i,LTDynamicParticles& ps) const override
+    {
+        if(i) return false;
+        ps.m_sTexture="layer_a.dtx";ps.m_Colour[0]=ps.m_Colour[1]=ps.m_Colour[2]=1;
+        ps.m_pParts=&part;ps.m_nParts=1;ps.m_bNoFog=true;
+        return true;
+    }
+};
+static void checkRGB(const Bytes& pixels,int w,int h,int r,int g,int b)
+{
+    const auto* p=&pixels[(h/2*w+w/2)*4];
+    if(abs(p[0]-r)>5||abs(p[1]-g)>5||abs(p[2]-b)>5)
+    {fprintf(stderr,"expected %d,%d,%d; got %u,%u,%u\n",r,g,b,p[0],p[1],p[2]);abort();}
+}
 int main(int argc,char** argv){
     assert(argc==2);
     std::string dir=argv[1];
-    image(dir,"layer_a",255,0,255);image(dir,"layer_b",0,255,128);
+    image(dir,"layer_a",255,0,255);image(dir,"layer_b",0,255,128);image(dir,"faint",0,255,32);
     Bytes dat;u32(dat,66);u32(dat,48);u32(dat,0);dat.resize(48,0);u32(dat,4);
     // Reverse the pointer traversal order to prove numeric slot order.
     pointer(dat,"SECOND",2);pointer(dat,"First",1);sprite(dat,"First","layer_a.spr",100);sprite(dat,"Second","layer_b.spr",120);
@@ -69,6 +112,26 @@ int main(int argc,char** argv){
     setenv("LT_WINDOW","1",1);setenv("LT_GLES","1",1);setenv("LT_FULLSCREEN","0",1);
     assert(LTWindow_Open(w,h,"Sky sprites regression"));
     assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f));check(pixels,w,h);
+    // Add a faint world-model sky layer. Alpha 32 was wrongly classified as
+    // "fully transparent" by the old alpha-test threshold.
+    auto& models=const_cast<std::vector<LTWorldModelHeader>&>(scene.GetWorld().GetModels());
+    models.reserve(2);
+    models.push_back(quad("SyntheticMoon","faint.dtx",140,0,0,40));
+    models.push_back(quad("ShowerGlass","layer_b.dtx",40,1000,0,30));
+    SkyDef def;def.m_Min.Init(-200,-200,-200);def.m_Max.Init(200,200,200);
+    def.m_ViewMin.Init();def.m_ViewMax.Init();
+    assert(scene.SetSkyDefinition(def));
+    SkyDef actual;assert(scene.GetSkyDefinition(actual));assert(actual.m_Max.z==200);
+    assert(scene.RegisterSkyObject("SyntheticMoon",3));
+    // Check faint green on the two original layers, viewed away from glass.
+    const float skyEye[]={0,0,0},skyAt[]={0,0,1};
+    scene.Render(pixels.data(),depth.data(),w,h,skyEye,skyAt,1.1f);checkRGB(pixels,w,h,111,144,0);
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,skyEye,skyAt,1.1f));checkRGB(pixels,w,h,111,144,0);
+    // Steam is red, glass is green/50%. Glass must be composited AFTER
+    // steam, not hidden by it. Test the actual shared alpha queue.
+    SmokeBehindGlass smoke;
+    scene.Render(pixels.data(),depth.data(),w,h,eye,at,1.1f,nullptr,&smoke);checkRGB(pixels,w,h,127,128,0);
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&smoke));checkRGB(pixels,w,h,127,128,0);
     LTWindow_Close();
-    puts("PASS: named sprite sky slots, numeric order, alpha blending, no duplicate world draw (CPU and GLES)");
+    puts("PASS: sky slots, faint BSP alpha, runtime sky definition, and particles behind glass (CPU and GLES)");
 }

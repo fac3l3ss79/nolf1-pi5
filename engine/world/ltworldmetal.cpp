@@ -1646,37 +1646,47 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     LTGLES_SetDepthMode(0);
 #endif
 
-    for (size_t i = 0; i < mdl.size(); ++i)
+    std::vector<AlphaQueueEntry> alphaQueue;
+    BuildAlphaQueue(pXform,pDyn,pEye3,camF,alphaQueue);
+    for (size_t i=0;i<alphaQueue.size();)
     {
-        if (IsSkyModel(&mdl[i])) continue;
-        if (!Drawable(mdl[i], pXform)) continue;
-
-        const LTWorldModelHeader& M = mdl[i];
-
-        // ⚠️ Translucent by its OBJECT's alpha (5cf): drawn whole, by the
-        // object-alpha entries, and FLUSHED below before the next model --
-        // those entries are rewritten per model. See ltworldrender.cpp pass 4.
-        float fObjAlpha = 1.0f;
-        const bool bObjAlpha = ModelObjectAlpha(M, pXform, &fObjAlpha);
-        if (bObjAlpha && fObjAlpha <= 0.0f) continue;
-        if (!bObjAlpha && !HasBlendedSurface(M)) continue;  // the overwhelming majority
-
-        std::vector<const LT3DTexture*> btex(M.m_Textures.size(), (const LT3DTexture*)0);
-        for (size_t k = 0; k < M.m_Textures.size(); ++k)
-            btex[k] = bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
-                                : GetTexture(M.m_Textures[k], true);
-
-        float Local[16], ModelMVP[16];
-        const float* pUse = LTIsMainWorldBSP(M) ? MVP : MVPBias;
-        if (pXform && pXform->GetModelTransform(M.m_sName, Local))
+        const auto& entry=alphaQueue[i];
+        if (entry.model<0)
         {
-            LT3D::Multiply(pUse, Local, ModelMVP);
-            pUse = ModelMVP;
+            LTDynamicParticles ps;
+            if (pDyn && pDyn->GetParticleSystem(entry.item,ps))
+            {
+                batch.SetMVP(MVP);
+                if (ps.m_bNoFog) LTMetal_SetFog(false,0,1,nullptr);
+                DrawParticles(dummy,MVP,ps,camR,camU,camF,pEye3,st,&batch);
+                batch.Flush(m_MetalTex);
+                if (ps.m_bNoFog) LTMetal_SetFog(m_FogWorld.m_bOn,m_FogWorld.m_fNear,m_FogWorld.m_fFar,m_FogWorld.m_RGB);
+                ++st.m_nObjects;
+            }
+            ++i;
+            continue;
         }
 
+        const LTWorldModelHeader& M=mdl[entry.model];
+        float fObjAlpha=1;
+        const bool bObjAlpha=ModelObjectAlpha(M,pXform,&fObjAlpha);
+        std::vector<const LT3DTexture*> btex(M.m_Textures.size(),nullptr);
+        for (size_t k=0;k<M.m_Textures.size();++k)
+            btex[k]=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetTexture(M.m_Textures[k],true);
+        float Local[16],ModelMVP[16];
+        const float* pUse=LTIsMainWorldBSP(M)?MVP:MVPBias;
+        if (pXform && pXform->GetModelTransform(M.m_sName,Local))
+        {
+            LT3D::Multiply(pUse,Local,ModelMVP); pUse=ModelMVP;
+        }
+        // Batch consecutive polygons of the same brush, but never reorder
+        // across a particle system or a differently placed glass brush.
+        std::vector<int> polys;
+        const int model=entry.model;
+        do { polys.push_back((int)alphaQueue[i++].item); }
+        while (i<alphaQueue.size() && alphaQueue[i].model==model);
         batch.SetMVP(pUse);
-        DrawModel(dummy, pUse, M, btex, st, BuildBackToFrontOrder(M, pEye3),
-                  &batch, bObjAlpha ? kPassAll : kPassBlended);
+        DrawModel(dummy,pUse,M,btex,st,&polys,&batch,bObjAlpha?kPassAll:kPassBlended);
         batch.Flush(m_MetalTex);
     }
 
@@ -1769,6 +1779,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         {
             LTDynamicParticles ps;
             if (!pDyn->GetParticleSystem(order[i], ps)) continue;
+            if (ps.m_nBlendOp==0 && !getenv("LT_LEGACY_ALPHA_ORDER")) continue;
             batch.SetMVP(MVP);
             if (ps.m_bNoFog) LTMetal_SetFog(false,0,1,nullptr);
             DrawParticles(dummy, MVP, ps, camR, camU, camF, pEye3, st, &batch);

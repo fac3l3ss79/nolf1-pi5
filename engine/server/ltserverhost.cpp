@@ -5500,6 +5500,19 @@ namespace
             CreateInterObjectLink = LTHost_CreateInterObjectLink;
             BreakInterObjectLink  = LTHost_BreakInterObjectLink;
             ObjectToHandle      = LTHost_ObjectToHandle;
+            GetSkyDef = [](SkyDef* def) -> LTRESULT {
+                LTIMPL("ILTServer::GetSkyDef");
+                return def && LTGetWorldScene()->GetSkyDefinition(*def) ? LT_OK : LT_ERROR;
+            };
+            SetSkyDef = [](SkyDef* def) -> LTRESULT {
+                LTIMPL("ILTServer::SetSkyDef");
+                return def && LTGetWorldScene()->SetSkyDefinition(*def) ? LT_OK : LT_ERROR;
+            };
+            AddObjectToSky = [](HOBJECT h, uint32 index) -> LTRESULT {
+                LTIMPL("ILTServer::AddObjectToSky");
+                const auto* rec=CLTServerObjects::FromHandle(h);
+                return rec && LTGetWorldScene()->RegisterSkyObject(rec->m_sName.c_str(),index) ? LT_OK : LT_ERROR;
+            };
             GetObjectPos        = LTHost_GetObjectPos;
             SetObjectPos        = LTHost_SetObjectPos;
             GetObjectContainers = LTHost_GetObjectContainers;

@@ -1426,6 +1426,10 @@ public:
         SetListener         = LTHost_SetListener;
         GetListener         = LTHost_GetListener;
         GetAxisOffsets      = LTHost_GetAxisOffsets;
+        GetSkyDef = [](SkyDef* def) -> LTRESULT {
+            LTIMPL("ILTClient::GetSkyDef");
+            return def && LTGetWorldScene()->GetSkyDefinition(*def) ? LT_OK : LT_ERROR;
+        };
         IntersectSegment    = LTHost_ClientIntersectSegment;
         GetPolyTextureFlags = LTHost_ClientPolyTextureFlags;
         StartDeviceTrack    = LTHost_StartDeviceTrack;

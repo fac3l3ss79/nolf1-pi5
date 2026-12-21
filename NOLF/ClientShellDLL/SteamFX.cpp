@@ -214,7 +214,11 @@ LTBOOL CSteamFX::Update()
         LTVector vU, vR, vF;
         g_pLTClient->GetRotationVectors(&rRot, &vU, &vR, &vF);
 
-		m_Steam.SetDriftVel(vF * (m_cs.fVel * 0.75f), vF * m_cs.fVel);
+		// Keep the level's authored drift on every update, not merely
+        // during CreateObject. Otherwise a tilted shower emitter loses its
+        // sideways/upwards drift immediately after it is created.
+        m_Steam.SetDriftVel(vF * (m_cs.fVel * 0.75f) + m_cs.vMinDriftVel,
+                            vF * m_cs.fVel + m_cs.vMaxDriftVel);
 	}
 
 	return m_Steam.Update();

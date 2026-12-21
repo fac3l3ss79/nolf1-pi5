@@ -80,3 +80,30 @@ coverage, affine-colour diagnostic mode and GPU command-buffer timing
 are not ported. Game assets, world rendering across all missions, and actual
 fps on the Raspberry Pi need user validation; the included tests use
 synthetic data and do not claim game-wide visual parity.
+
+## Sky, flashlight and particle ordering diagnostics
+
+The renderer now shares the server/client sky definition and registers sky
+objects by slot at runtime. Low-alpha BSP textures are blended rather than
+discarded by an alpha-test threshold. Ordinary alpha particle systems are
+ordered with translucent BSP polygons by view depth (system-centre
+approximation); this is not per-pixel order-independent transparency.
+
+The Linux flashlight uses a distance-limited expanding ribbon and offsets
+the endpoint point light slightly towards the flashlight when the ray hits
+a surface. This is a visual approximation, not a projected spotlight or
+volumetric shadow map.
+
+Use these flags for A/B tests:
+- `LT_FLASH_LEGACY=1`: restored previous flat flashlight beam and point-light placement.
+- `LT_LEGACY_ALPHA_ORDER=1`: restored ordinary particles after the blended brush pass.
+
+To capture sky slots, emitter positions, beam intersections and GPU info:
+```bash
+LT_SKYTRACE=1 LT_PARTTRACE=1 LT_FLASHTRACE=1 LT_CANVASTRACE=1 \
+LT_BRUSHTRACE=1 LT_DYNLIGHTTRACE=1 ./run-rpi5.sh "/path/to/No One Lives Forever" 2>&1 | tee nolf-effects.log
+```
+
+`engine/linux/test-sky-sprites.sh` exercises both software and GLES with a
+synthetic faint BSP sky layer, a runtime sky definition, and particles behind
+a transparent pane. No game assets are used.

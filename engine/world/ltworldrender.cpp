@@ -1338,7 +1338,7 @@ const LT3DTexture* CLTWorldScene::GetTexture(const std::string& sName, bool bBle
                 return b; }();
             if (nRef < 0 && !s_bOld) pC->m_Tex.m_bAlphaTest = false;
             pC->m_Tex.m_bFullyTransparent =
-                FullyTransparentAt(pC->m_RGBA, pC->m_Tex.m_fAlphaRef);
+                FullyTransparentAt(pC->m_RGBA, 1.0f / 255.0f);
         }
         pC->m_nSurfaceType     = dtx.GetUserFlags();
         pC->m_bValid = pC->m_Tex.m_Width > 0 && pC->m_Tex.m_Height > 0;
@@ -2470,6 +2470,8 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
                     {
                         const LTWorldProperty* pP = obj[i].Find(kInner[k]);
                         const float t = pD->m_Vec[k] * (pP ? pP->m_fReal : 0.1f);
+                        m_SkyBoxMin[k] = pos[k] - fabsf(pD->m_Vec[k]);
+                        m_SkyBoxMax[k] = pos[k] + fabsf(pD->m_Vec[k]);
                         m_SkyViewMin[k] = pos[k] - t;
                         m_SkyViewMax[k] = pos[k] + t;
                     }
@@ -2496,7 +2498,8 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
             }
         for (const auto& p : slots)
         {
-            const SkySlot& slot = p.second;
+            SkySlot slot = p.second;
+            slot.m_nIndex = (unsigned)p.first;
             if (slot.m_pModel)
             {
                 if (IsSkyModel(slot.m_pModel)) continue;
@@ -2545,6 +2548,95 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
 
 // ---- THE SKY (HANDOVER 5fd) -- see ltworldrender.h ------------------------ //
 
+// The server and client see the same authored sky definition. LensFlareFX
+// uses the *outer* box centre to turn sky positions into camera-relative ones.
+bool CLTWorldScene::GetSkyDefinition(SkyDef& def) const
+{
+    def.m_Min.Init(); def.m_Max.Init(); def.m_ViewMin.Init(); def.m_ViewMax.Init();
+    if (!m_bLoaded) return false;
+    if (m_bSkyDef)
+    {
+        for (int k=0;k<3;++k)
+        {
+            def.m_Min[k]=m_SkyBoxMin[k]; def.m_Max[k]=m_SkyBoxMax[k];
+            def.m_ViewMin[k]=m_SkyViewMin[k]; def.m_ViewMax[k]=m_SkyViewMax[k];
+        }
+        return true;
+    }
+    if (!m_pSky) return false;
+    for (int k=0;k<3;++k)
+    {
+        def.m_Min[k]=m_pSky->m_Min[k]; def.m_Max[k]=m_pSky->m_Max[k];
+        def.m_ViewMin[k]=def.m_ViewMax[k]=(def.m_Min[k]+def.m_Max[k])*0.5f;
+    }
+    return true;
+}
+
+bool CLTWorldScene::SetSkyDefinition(const SkyDef& def)
+{
+    if (!m_bLoaded) return false;
+    SkyDef values=def; // legacy SDK LTVector::operator[] is not const-qualified
+    for (int k=0;k<3;++k)
+        if (!std::isfinite(values.m_Min[k]) || !std::isfinite(values.m_Max[k]) ||
+            !std::isfinite(values.m_ViewMin[k]) || !std::isfinite(values.m_ViewMax[k]) ||
+            values.m_Max[k] <= values.m_Min[k] || values.m_ViewMax[k] < values.m_ViewMin[k]) return false;
+    for (int k=0;k<3;++k)
+    {
+        m_SkyBoxMin[k]=values.m_Min[k]; m_SkyBoxMax[k]=values.m_Max[k];
+        m_SkyViewMin[k]=values.m_ViewMin[k]; m_SkyViewMax[k]=values.m_ViewMax[k];
+    }
+    m_bSkyDef=true;
+    if (getenv("LT_SKYTRACE"))
+        printf("[SKY] runtime definition centre=(%.1f %.1f %.1f)\n",
+            (m_SkyBoxMin[0]+m_SkyBoxMax[0])*0.5f,
+            (m_SkyBoxMin[1]+m_SkyBoxMax[1])*0.5f,
+            (m_SkyBoxMin[2]+m_SkyBoxMax[2])*0.5f);
+    return true;
+}
+
+bool CLTWorldScene::RegisterSkyObject(const char* name, unsigned index)
+{
+    if (!m_bLoaded || !name || !*name || index >= 32) return false;
+    if (getenv("LT_ONESKY")) return true;
+    SkySlot slot;
+    slot.m_nIndex=index; slot.m_bRegistered=true;
+    for (const auto& m : m_World.GetModels())
+        if (!strcasecmp(m.m_sName.c_str(), name)) { slot.m_pModel=&m; break; }
+    if (!slot.m_pModel)
+    {
+        const auto& obj=m_World.GetObjects();
+        for (size_t i=0;i<obj.size();++i)
+        {
+            LTSpriteDraw sd;
+            if (!strcasecmp(obj[i].GetName(), name) && ResolveObjectSpriteFile(i,sd,nullptr))
+            { slot.m_nSprite=(int)i; break; }
+        }
+    }
+    if (!slot.m_pModel && slot.m_nSprite<0) return false;
+    auto same=[&](const SkySlot& x) {
+        return x.m_pModel==slot.m_pModel && x.m_nSprite==slot.m_nSprite;
+    };
+    for (auto& x : m_SkySlots)
+        if (x.m_nIndex==index && same(x))
+        {
+            x.m_bRegistered=true;
+            if (getenv("LT_SKYTRACE")) printf("[SKY] registered slot %u: %s\n",index,name);
+            return true;
+        }
+    m_SkySlots.erase(std::remove_if(m_SkySlots.begin(),m_SkySlots.end(),
+        [&](const SkySlot& x){return x.m_nIndex==index || same(x);}),m_SkySlots.end());
+    m_SkySlots.push_back(slot);
+    std::sort(m_SkySlots.begin(),m_SkySlots.end(),[](const SkySlot& a,const SkySlot& b){return a.m_nIndex<b.m_nIndex;});
+    m_SkyModels.clear();
+    for (auto& x : m_SkySlots) if (x.m_pModel) m_SkyModels.push_back(x.m_pModel);
+    m_pSky=m_SkyModels.empty()?nullptr:m_SkyModels.front();
+    m_Static.m_bValid=false;
+    m_pVisKey=nullptr;
+    m_bObjResValid=false;
+    if (getenv("LT_SKYTRACE")) printf("[SKY] updated slot %u: %s\n",index,name);
+    return true;
+}
+
 void CLTWorldScene::SkyView(const float* pEye3, float* pPos3, float* pNear, float* pFar) const
 {
     if (m_bSkyDef)
@@ -2555,7 +2647,7 @@ void CLTWorldScene::SkyView(const float* pEye3, float* pPos3, float* pNear, floa
         for (int k = 0; k < 3; ++k)
         {
             const float e = wi.m_ExtentsMax[k] - wi.m_ExtentsMin[k];
-            const float f = (e > 0.0f) ? (pEye3[k] - wi.m_ExtentsMin[k]) / e : 0.5f;
+            const float f = (e > 0.0f) ? std::max(0.0f, std::min(1.0f, (pEye3[k] - wi.m_ExtentsMin[k]) / e)) : 0.5f;
             pPos3[k] = m_SkyViewMin[k] + (m_SkyViewMax[k] - m_SkyViewMin[k]) * f;
         }
     }
@@ -2598,6 +2690,73 @@ void CLTWorldScene::SkyView(const float* pEye3, float* pPos3, float* pNear, floa
 }
 
 
+// A glass partition and the smoke behind it cannot be submitted in separate
+// fixed passes: neither writes depth. Sort the glass polygons and ordinary
+// particle systems together, using the camera-space Z of their centres.
+void CLTWorldScene::BuildAlphaQueue(const ILTWorldModelXform* xform, const ILTWorldDynamicObjects* dyn,
+                                     const float* eye, const float* forward,
+                                     std::vector<AlphaQueueEntry>& out)
+{
+    out.clear();
+    auto depth=[&](const float* p) {
+        return (p[0]-eye[0])*forward[0]+(p[1]-eye[1])*forward[1]+(p[2]-eye[2])*forward[2];
+    };
+    const auto& models=m_World.GetModels();
+    for (size_t i=0;i<models.size();++i)
+    {
+        const auto& M=models[i];
+        if (IsSkyModel(&M) || !Drawable(M,xform)) continue;
+        float alpha=1;
+        const bool objAlpha=ModelObjectAlpha(M,xform,&alpha);
+        if ((objAlpha && alpha<=0) || (!objAlpha && !HasBlendedSurface(M))) continue;
+        float local[16];
+        const bool moved=xform && xform->GetModelTransform(M.m_sName,local);
+        for (size_t q=0;q<M.m_Polys.size();++q)
+        {
+            const auto& po=M.m_Polys[q];
+            if (po.m_Verts.size()<3 || !PolyVisible(M,q) || po.m_nSurface>=M.m_Surfaces.size()) continue;
+            const auto& sf=M.m_Surfaces[po.m_nSurface];
+            if ((sf.m_nFlags & (kSURF_INVISIBLE|kSURF_SKY)) ||
+                (!objAlpha && !(sf.m_nFlags & kSURF_TRANSPARENT))) continue;
+            float centre[3]={}; unsigned n=0;
+            for (const auto& v:po.m_Verts)
+            {
+                if (v.m_nPoint>=M.m_Points.size()) continue;
+                const float* p=M.m_Points[v.m_nPoint].m_Pos;
+                for (int k=0;k<3;++k) centre[k]+=p[k];
+                ++n;
+            }
+            if (!n) continue;
+            for (float& x:centre) x/=n;
+            float w[4];
+            if (moved) LT3D::TransformPoint(local,centre,w);
+            const float z=depth(moved?w:centre);
+            if (std::isfinite(z)) out.push_back({z,(int)i,(unsigned)q});
+        }
+    }
+    const size_t nPolys=out.size();
+    if (dyn && LTParticlesEnabled() && !getenv("LT_LEGACY_ALPHA_ORDER"))
+        for (unsigned i=0;i<dyn->ParticleSystemCount();++i)
+        {
+            LTDynamicParticles ps;
+            if (!dyn->GetParticleSystem(i,ps) || ps.m_bReallyClose || ps.m_nBlendOp!=0 ||
+                !ps.m_nParts || !ps.m_pParts) continue;
+            float z=0;
+            for (unsigned q=0;q<ps.m_nParts;++q) z+=depth(ps.m_pParts[q].m_Pos);
+            z/=ps.m_nParts;
+            if (std::isfinite(z)) out.push_back({z,-1,i});
+        }
+    std::stable_sort(out.begin(),out.end(),[](const AlphaQueueEntry& a,const AlphaQueueEntry& b){
+        return a.depth>b.depth;
+    });
+    if (getenv("LT_PARTTRACE") && !m_bReflecting)
+    {
+        static unsigned n=0;
+        if (n++%120==0) printf("[PART] alpha queue: %zu brush polygons, %zu particle systems\n",
+                               nPolys,out.size()-nPolys);
+    }
+}
+
 void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out)
 {
     out.clear();
@@ -2631,7 +2790,10 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
             continue;
         }
         const LTWorldModelHeader& M = *slot.m_pModel;
-        if (!M.m_bBodyParsed || !Drawable(M, pXform)) continue;
+        // An explicitly registered sky brush is not a normal-world object.
+        // Its normal-world visibility can be off while its sky slot is active.
+        const bool bHidden = pXform && pXform->IsModelHidden(M.m_sName);
+        if (!Drawable(M) || (bHidden && !slot.m_bRegistered)) continue;
         float fObjAlpha = 1.0f;
         const bool bObjAlpha = ModelObjectAlpha(M, pXform, &fObjAlpha);
         if (bObjAlpha && fObjAlpha <= 0.0f) continue;
@@ -2641,7 +2803,23 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
         d.m_bHasLocal = pXform && pXform->GetModelTransform(M.m_sName, d.m_Local);
         d.m_bLast = false;
         d.m_Tex.assign(M.m_Textures.size(), (const LT3DTexture*)0);
-        if (bObjAlpha)
+        // Secondary sky layers may have a soft texture alpha even when a
+        // BSP surface is not explicitly SURF_TRANSPARENT. Do not let an
+        // opaque cloud quad paint over celestial objects in previous slots.
+        if (slot.m_nIndex != m_SkySlots.front().m_nIndex)
+        {
+            for (size_t k=0;k<M.m_Textures.size();++k)
+            {
+                const auto* base=GetTexture(M.m_Textures[k]);
+                const auto* blend=GetTexture(M.m_Textures[k],true);
+                d.m_Tex[k]=bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha)
+                    : (blend && (blend->m_bTexAlpha ||
+                        (blend->m_fConstAlpha>0 && blend->m_fConstAlpha<1))) ? blend : base;
+            }
+            d.m_ePass=kPassAll; d.m_bOrdered=true;
+            out.push_back(d);
+        }
+        else if (bObjAlpha)
         {
             for (size_t k = 0; k < M.m_Textures.size(); ++k)
                 d.m_Tex[k] = GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha);
@@ -2661,6 +2839,22 @@ void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDr
             }
         }
         out.back().m_bLast = true;
+        if (getenv("LT_SKYTRACE"))
+        {
+            static std::set<std::string> seen;
+            if (seen.insert(M.m_sName).second)
+            {
+                printf("[SKY] BSP %s: %zu polygons, %zu textures, registered=%d hidden=%d alpha=%.3f bounds=(%.0f %.0f %.0f)..(%.0f %.0f %.0f)\n",
+                    M.m_sName.c_str(),M.m_Polys.size(),M.m_Textures.size(),slot.m_bRegistered,bHidden,fObjAlpha,
+                    M.m_Min[0],M.m_Min[1],M.m_Min[2],M.m_Max[0],M.m_Max[1],M.m_Max[2]);
+                for(size_t k=0;k<M.m_Textures.size();++k)
+                {
+                    const auto* tex=d.m_Tex[k];
+                    printf("[SKY]   %s: %s alpha=%.3f texture-alpha=%d\n",M.m_Textures[k].c_str(),
+                        tex?"loaded":"missing",tex?tex->m_fConstAlpha:0,tex?tex->m_bTexAlpha:0);
+                }
+            }
+        }
     }
 }
 
@@ -4089,14 +4283,15 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
     // static world is recorded -- that is drawn once, for every eye, and the
     // GPU culls it by winding instead (LTMetal_SetWorldCull).
     float fSideEye[3] = { 0.0f, 0.0f, 0.0f };
-    const bool bOneSided = !m_bRecordingStatic && LTOneSidedWorld() && LTEyeFromClip(pMVP, fSideEye);
+    const bool bSkyLayer = IsSkyModel(&M) && !m_SkySlots.empty() && m_SkySlots.front().m_pModel != &M;
+    const bool bOneSided = !bSkyLayer && !m_bRecordingStatic && LTOneSidedWorld() && LTEyeFromClip(pMVP, fSideEye);
 
     for (size_t nAt = 0; nAt < nDraw; ++nAt)
     {
         const size_t q = pOrder ? (size_t)(*pOrder)[nAt] : nAt;
         const LTWorldPoly& po = M.m_Polys[q];
         if (po.m_Verts.size() < 3) continue;
-        if (!PolyVisible(M, q)) continue;           // the camera's leaf cannot see it (5ea)
+        if (!IsSkyModel(&M) && !PolyVisible(M, q)) continue;           // the camera's leaf cannot see it (5ea)
         if (pSink) pSink->BeginPoly(q);
 
         if (po.m_nSurface >= M.m_Surfaces.size()) continue;
@@ -4182,6 +4377,11 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         // `tex\invisible.dtx` is on 88 surfaces and was drawing as a solid
         // panel.
         const bool bTrans = (sf.m_nFlags & kSURF_TRANSPARENT) != 0;
+        if (bSkyLayer && bTrans && !pTex->m_bBlend && sf.m_nTexture < M.m_Textures.size())
+        {
+            pTex = GetTexture(M.m_Textures[sf.m_nTexture],true);
+            if (!pTex) continue;
+        }
         if (bTrans && !bMirrorLive && pTex->m_bFullyTransparent) continue;
 
         // ⚠️ EACH SURFACE BELONGS TO EXACTLY ONE PASS. Blended geometry writes
@@ -6148,40 +6348,42 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         { DrawModel(t, pM, M, btex, st, &polys, 0, kPassBlended); });
     m_bMirrorOverlay = false;
 
-    for (size_t i = 0; i < mdl.size(); ++i)
+    std::vector<AlphaQueueEntry> alphaQueue;
+    BuildAlphaQueue(pXform,pDyn,pEye3,camF,alphaQueue);
+    for (size_t i=0;i<alphaQueue.size();)
     {
-        if (IsSkyModel(&mdl[i])) continue;
-        if (!Drawable(mdl[i], pXform)) continue;
-
-        const LTWorldModelHeader& M = mdl[i];
-
-        // ⚠️ A MODEL TRANSLUCENT BY ITS OBJECT'S ALPHA (5cf) is drawn here
-        // WHOLE -- every surface, by GetObjectAlphaTexture -- and at alpha 0
-        // not at all: T01S02's projector beam (`ProjectorLight`, Alpha 0) is
-        // an opaque near-white texture on SURF_TRANSPARENT faces and drew as a
-        // solid wedge. LT_NOBRUSHALPHA=1 = drawn by its surfaces, as before.
-        float fObjAlpha = 1.0f;
-        const bool bObjAlpha = ModelObjectAlpha(M, pXform, &fObjAlpha);
-        if (bObjAlpha && fObjAlpha <= 0.0f) continue;
-        if (!bObjAlpha && !HasBlendedSurface(M)) continue;  // the overwhelming majority
-
-        // ⚠️ The BLENDED variant of each texture -- a different cache entry
-        // from the one pass 2 used. See GetTexture.
-        std::vector<const LT3DTexture*> btex(M.m_Textures.size(), (const LT3DTexture*)0);
-        for (size_t k = 0; k < M.m_Textures.size(); ++k)
-            btex[k] = bObjAlpha ? GetObjectAlphaTexture(M.m_Textures[k], fObjAlpha)
-                                : GetTexture(M.m_Textures[k], true);
-
-        float Local[16], ModelMVP[16];
-        const float* pUse = LTIsMainWorldBSP(M) ? MVP : MVPBias;
-        if (pXform && pXform->GetModelTransform(M.m_sName, Local))
+        const auto& entry=alphaQueue[i];
+        if (entry.model<0)
         {
-            LT3D::Multiply(pUse, Local, ModelMVP);
-            pUse = ModelMVP;
+            LTDynamicParticles ps;
+            if (pDyn && pDyn->GetParticleSystem(entry.item,ps))
+            {
+                DrawParticles(t,MVP,ps,camR,camU,camF,pEye3,st,0);
+                ++st.m_nObjects;
+            }
+            ++i;
+            continue;
         }
 
-        DrawModel(t, pUse, M, btex, st, BuildBackToFrontOrder(M, pEye3),
-                  0, bObjAlpha ? kPassAll : kPassBlended);
+        const LTWorldModelHeader& M=mdl[entry.model];
+        float fObjAlpha=1;
+        const bool bObjAlpha=ModelObjectAlpha(M,pXform,&fObjAlpha);
+        std::vector<const LT3DTexture*> btex(M.m_Textures.size(),nullptr);
+        for (size_t k=0;k<M.m_Textures.size();++k)
+            btex[k]=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetTexture(M.m_Textures[k],true);
+        float Local[16],ModelMVP[16];
+        const float* pUse=LTIsMainWorldBSP(M)?MVP:MVPBias;
+        if (pXform && pXform->GetModelTransform(M.m_sName,Local))
+        {
+            LT3D::Multiply(pUse,Local,ModelMVP); pUse=ModelMVP;
+        }
+        // Batch consecutive polygons of the same brush, but never reorder
+        // across a particle system or a differently placed glass brush.
+        std::vector<int> polys;
+        const int model=entry.model;
+        do { polys.push_back((int)alphaQueue[i++].item); }
+        while (i<alphaQueue.size() && alphaQueue[i].model==model);
+        DrawModel(t,pUse,M,btex,st,&polys,0,bObjAlpha?kPassAll:kPassBlended);
     }
 
     // ---- pass 5: TRANSLUCENT MODELS ------------------------------------- //
@@ -6265,6 +6467,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         {
             LTDynamicParticles ps;
             if (!pDyn->GetParticleSystem(order[i], ps)) continue;
+            if (ps.m_nBlendOp==0 && !getenv("LT_LEGACY_ALPHA_ORDER")) continue;
             DrawParticles(t, MVP, ps, camR, camU, camF, pEye3, st, 0);
             nParts += ps.m_nParts;
             ++st.m_nObjects;

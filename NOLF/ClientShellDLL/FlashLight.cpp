@@ -206,7 +206,15 @@ void CFlashLight::Update()
     LTRotation rRot;
 	LTVector vPos, vEndPos, vUOffset, vROffset;
 
-	GetLightPositions(vPos, vEndPos, vUOffset, vROffset);
+	// A socket may briefly be unavailable during a cinematic transition.
+    vPos.Init(); vEndPos.Init(); vUOffset.Init(); vROffset.Init();
+    GetLightPositions(vPos, vEndPos, vUOffset, vROffset);
+    if ((vEndPos-vPos).MagSqr() < 0.0001f)
+    {
+        g_pLTClient->SetLightRadius(m_hLight, 0.0f);
+        m_LightBeam.SetFlags(m_LightBeam.GetFlags() & ~FLAG_VISIBLE);
+        return;
+    }
 
 	qInfo.m_From = vPos;
 	qInfo.m_To   = vEndPos;
@@ -233,7 +241,19 @@ void CFlashLight::Update()
 		}
 	}
 
-    g_pLTClient->SetObjectPos(m_hLight, &vEndPos);
+    // Keep the dynamic light just in front of the ray-hit surface, not
+    // centred on/in the wall. The visible beam still ends at the actual hit.
+    LTVector vLightPos = vEndPos;
+#if defined(__linux__)
+    const bool bLegacyFlash = getenv("LT_FLASH_LEGACY") != 0;
+    if (bHit && !bLegacyFlash)
+    {
+        LTVector vBack = vPos-vEndPos;
+        LTFLOAT fBack = vBack.Mag();
+        if (fBack > 0.01f) vLightPos += vBack * ((fBack < 4.0f ? fBack*0.5f : 2.0f)/fBack);
+    }
+#endif
+    g_pLTClient->SetObjectPos(m_hLight, &vLightPos);
 
     LTVector vDir = vEndPos - vPos;
     LTFLOAT fDist = vDir.Mag();
@@ -295,6 +315,19 @@ void CFlashLight::Update()
         pls.bNoZ                = LTTRUE;
 		pls.bAlignFlat			= LTTRUE;
 		pls.nWidthStyle			= PLWS_CONSTANT;
+#if defined(__linux__)
+        if (!bLegacyFlash)
+        {
+            // The original constant-width, camera-right ribbon looks like
+            // a bar detached from the flashlight when viewed obliquely.
+            // Use an expanding camera-facing ribbon with the same texture.
+            const LTFLOAT fEndWidth = pls.fMinWidth + 0.42f * fDist;
+            if (fEndWidth < pls.fMaxWidth) pls.fMaxWidth = fEndWidth;
+            if (pls.fMaxWidth < pls.fMinWidth) pls.fMaxWidth = pls.fMinWidth;
+            pls.bAlignFlat = LTFALSE;
+            pls.nWidthStyle = PLWS_SMALL_TO_BIG;
+        }
+#endif
 		pls.nNumSegments		= (int)g_cvarFLNumSegments.GetFloat();
 
         LTBOOL bUpdateBeam = LTTRUE;

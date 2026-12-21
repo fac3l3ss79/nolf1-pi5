@@ -41,6 +41,7 @@ class CLTSprite;
 #include "ltproptypes.h"
 
 class CLTFileMgr;
+struct SkyDef;
 
 // ⚠️ IS THE SCENE MIRRORED? Default TRUE (LT_NOMIRROR=1 disables) -- NOLF's
 // world is left-handed and this renderer's basis is not, so the image is
@@ -647,6 +648,9 @@ public:
     bool                Load(CLTFileMgr* pFileMgr, const char* pWorldName);
 
     bool                IsLoaded() const { return m_bLoaded; }
+    bool                GetSkyDefinition(SkyDef& def) const;
+    bool                SetSkyDefinition(const SkyDef& def);
+    bool                RegisterSkyObject(const char* name, unsigned index);
     const char*         GetError() const { return m_sError.c_str(); }
 
     // ⚠️ The world's own spawn, not an invented one: GameStartPoint's Pos and
@@ -1105,6 +1109,17 @@ private:
                                   ILTWorldGeomSink* pSink = 0,
                                   EGeomPass ePass = kPassOpaque);
 
+    // Blended brush polygons and alpha-blended particle systems share a
+    // view-depth order. Additive effects retain their independent pass.
+    struct AlphaQueueEntry
+    {
+        float depth;
+        int model;        // -1 = particle system
+        unsigned item;    // polygon or particle-system index
+    };
+    void BuildAlphaQueue(const ILTWorldModelXform* xform, const ILTWorldDynamicObjects* dyn,
+                         const float* eye, const float* forward, std::vector<AlphaQueueEntry>& out);
+
     // Front-to-back draw order for one model; null when it is not worth it.
     const std::vector<int>* BuildOrder(const LTWorldModelHeader& m,
                                        const float* pEye3);
@@ -1194,6 +1209,8 @@ private:
     {
         const LTWorldModelHeader* m_pModel = nullptr;
         int m_nSprite = -1;
+        unsigned m_nIndex = 0;
+        bool m_bRegistered = false;
     };
     std::vector<SkySlot> m_SkySlots;
     bool IsSkySprite(size_t i) const
@@ -1205,6 +1222,8 @@ private:
     // The sky box's VIEW box (SetSkyDef's m_ViewMin/Max: SkyDims x
     // InnerPercent around the pointer), when a sky object set one.
     bool                                    m_bSkyDef = false;
+    float                                   m_SkyBoxMin[3] = {};
+    float                                   m_SkyBoxMax[3] = {};
     float                                   m_SkyViewMin[3] = { 0, 0, 0 };
     float                                   m_SkyViewMax[3] = { 0, 0, 0 };
     bool                IsSkyModel(const LTWorldModelHeader* p) const
