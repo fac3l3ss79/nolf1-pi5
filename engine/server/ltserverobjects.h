@@ -35,6 +35,9 @@
 #include <map>
 #include <unordered_set>
 #include <unordered_map>
+#include <memory>
+
+namespace LTModelDraw { struct TransitionPose; }
 
 class ILTServer;
 struct ClassDef;
@@ -247,6 +250,7 @@ public:
         int             m_nBlendAnim;
         unsigned int    m_nBlendKey;
         float           m_fBlendSec;
+        std::shared_ptr<const LTModelDraw::TransitionPose> m_pBlendSnapshot;
 
         // ⚠️ CREATED FROM THE WORLD FILE, as opposed to spawned by game code.
         // The world renderer already draws world-file objects that name their

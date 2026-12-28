@@ -8,6 +8,7 @@
 // ----------------------------------------------------------------------- //
 
 #include "lt3d.h"
+#include "ltplayerflash.h"
 
 #include <algorithm>
 #include <cmath>
@@ -173,7 +174,10 @@ namespace
             if (d2 * L.m_InvR2[i] >= 1.0f) continue;
             if (L.m_bBackCull[i])
             {
-                const float fL = nrm[0]*(q[0]-P[0][0]) + nrm[1]*(q[1]-P[0][1]) + nrm[2]*(q[2]-P[0][2]);
+                const LTFlashFootprint& f = L.m_Flash[i];
+                const float fL = f.active()
+                    ? -(nrm[0]*f.axis[0] + nrm[1]*f.axis[1] + nrm[2]*f.axis[2])
+                    : nrm[0]*(q[0]-P[0][0]) + nrm[1]*(q[1]-P[0][1]) + nrm[2]*(q[2]-P[0][2]);
                 if (fL * fEye < 0.0f) continue;
             }
             out.idx[out.n++] = i;
@@ -190,8 +194,11 @@ namespace
             const float dx = p[0] - L.m_Pos[i][0], dy = p[1] - L.m_Pos[i][1], dz = p[2] - L.m_Pos[i][2];
             float x = 1.0f - (dx*dx + dy*dy + dz*dz) * L.m_InvR2[i];
             if (x <= 0.0f) continue;
+            if (L.m_bSoftFalloff[i]) x *= x;
             x *= L.m_fSat;
             if (x > 1.0f) x = 1.0f;
+            if (L.m_Flash[i].active())
+                x *= LTFlashFootprintWeight(L.m_Flash[i], dx, dy, dz);
             for (int k = 0; k < 3; ++k) acc[k] += L.m_Col[i][k] * x;
         }
         for (int k = 0; k < 3; ++k) rgb[k] = L.m_fScale * (acc[k] > 1.0f ? 1.0f : acc[k]);
@@ -1203,8 +1210,21 @@ namespace
                     CanvasSample(st.m_pTex, u, vv, st.m_bClamp, tex);
                 }
                 float src[4];
-                for (int k = 0; k < 3; ++k) src[k] = Clamp01(CanvasOp(st.m_nColorOp, tex[k], dif[k]));
-                src[3] = Clamp01(CanvasOp(st.m_nAlphaOp, tex[3], dif[3]));
+                if (st.m_nColorOp == kLTFlashGradientColorOp)
+                {
+                    const float half = (l0 * p0->uW + l1 * p1->uW + l2 * p2->uW) * w;
+                    const float side = (l0 * p0->vW + l1 * p1->vW + l2 * p2->vW) * w;
+                    const float weight = LTFlashGradientWeight(half, side);
+                    const float noise = LTFlashGradientNoise((float)x, (float)y);
+                    for (int k = 0; k < 3; ++k)
+                        src[k] = std::floor(Clamp01(dif[k]*weight)*255.0f + noise) / 255.0f;
+                    src[3] = dif[3]*weight;
+                }
+                else
+                {
+                    for (int k = 0; k < 3; ++k) src[k] = Clamp01(CanvasOp(st.m_nColorOp, tex[k], dif[k]));
+                    src[3] = Clamp01(CanvasOp(st.m_nAlphaOp, tex[3], dif[3]));
+                }
 
                 unsigned char* d = t.m_pRGBA + (size_t)nIdx * 4;
                 for (int k = 0; k < 3; ++k)

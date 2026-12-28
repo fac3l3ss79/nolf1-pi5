@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <array>
 #include <set>
 #include <ctype.h>
 
@@ -87,6 +88,9 @@ namespace
     // alpha, for the visible brush objects drawn translucent by it. See
     // ILTWorldModelXform::GetModelAlpha and BrushAlphaOf. Usually empty.
     std::map<std::string, float>       g_Alpha;
+    // Live RGB is independent of the brush alpha. White needs no override.
+    using BrushRGB = std::array<unsigned char, 3>;
+    std::map<std::string, BrushRGB> g_RGB;
     std::set<std::string>              g_NoFog; // live brushes with FLAG_FOGDISABLE
 
     // LT_NOBRUSHALPHA=1 -- brushes ignore their object's alpha, as before.
@@ -110,7 +114,22 @@ namespace
     bool BrushAlphaOf(const SRec* p, float* pAlpha)
     {
         const float a = p->m_Color[3] * (1.0f / 255.0f);
-        if (a >= 0.95f) return false;
+        if (a >= 0.95f)
+        {
+            // Authored near-opaque translucent brushes are overlays in
+            // LithTech. The general 0.95 shortcut loses the colour-controlled
+            // ones (status lights), which need the actual translucent pass.
+            static const char* mode = getenv("LT_BRUSHGLOW");
+            if ((mode && strcmp(mode,"0")==0) || getenv("LT_NOBRUSHCOLOR") ||
+                p->m_Type != OT_WORLDMODEL || a >= 1.0f ||
+                (p->m_Color[0]==255 && p->m_Color[1]==255 && p->m_Color[2]==255))
+                return false;
+            bool translucent = false;
+            for (const ClassDef* c=p->m_pClass; c; c=c->m_ParentClass)
+                if (c->m_ClassName && strcasecmp(c->m_ClassName,"TranslucentWorldModel")==0)
+                { translucent=true; break; }
+            if (!translucent) return false;
+        }
         *pAlpha = a;
         return true;
     }
@@ -234,6 +253,15 @@ namespace
             return true;
         }
 
+        bool GetModelRGB(const std::string& sName, float* rgb) const override
+        {
+            const auto it = g_RGB.find(sName);
+            if (it == g_RGB.end()) return false;
+            if (rgb)
+                for (int k = 0; k < 3; ++k) rgb[k] = it->second[k] / 255.0f;
+            return true;
+        }
+
         bool GetModelTransform(const std::string& sName, float* pOut16) const override
         {
             for (size_t i = 0; i < g_Brushes.size(); ++i)
@@ -257,6 +285,7 @@ void LTServerBrush_Reset()
     g_BrushObjects.clear();
     g_Hidden.clear();
     g_Alpha.clear();
+    g_RGB.clear();
     g_NoFog.clear();
     g_Dyn.clear();
     g_bDynLive = false;
@@ -464,7 +493,11 @@ void LTServerBrush_Build(const CLTWorld& world)
             }
         }
 
-        if (b.m_Tris.empty()) continue;
+        // Render placement is independent of solid collision geometry.
+        // A non-solid moving glass hatch (or any other visual-only brush)
+        // still needs its live transform, even with no SURF_SOLID triangles.
+        // Keep the triangle list empty so it cannot acquire collision.
+        if (b.m_Tris.empty() && g_HitIndex.find(p) == g_HitIndex.end()) continue;
         // LT_BRUSHTRACE=1 -- where a movable brush's geometry really is: its
         // object Pos is only the origin it was built around (5dr).
         if (getenv("LT_BRUSHTRACE"))
@@ -473,8 +506,11 @@ void LTServerBrush_Build(const CLTWorld& world)
             for (size_t t = 0; t + 2 < b.m_Tris.size(); t += 3)
                 for (int k = 0; k < 3; ++k)
                 { mn[k] = std::min(mn[k], b.m_Tris[t+k]); mx[k] = std::max(mx[k], b.m_Tris[t+k]); }
-            printf("[BRUSH] movable %-24s box (%.0f %.0f %.0f)..(%.0f %.0f %.0f), %zu triangle(s)\n",
-                   b.m_sName.c_str(), mn[0], mn[1], mn[2], mx[0], mx[1], mx[2], b.m_Tris.size() / 9);
+            if (b.m_Tris.empty())
+                printf("[BRUSH] movable %-24s visual-only (0 solid triangles)\n", b.m_sName.c_str());
+            else
+                printf("[BRUSH] movable %-24s box (%.0f %.0f %.0f)..(%.0f %.0f %.0f), %zu triangle(s)\n",
+                       b.m_sName.c_str(), mn[0], mn[1], mn[2], mx[0], mx[1], mx[2], b.m_Tris.size() / 9);
         }
         excluded.push_back(b.m_sName);
         {
@@ -507,7 +543,10 @@ void LTServerBrush_Build(const CLTWorld& world)
 void LTServerBrush_UpdateVisibility()
 {
     g_NoFog.clear();
-    if (g_BrushObjects.empty()) { g_Hidden.clear(); g_Alpha.clear(); return; }
+    if (g_BrushObjects.empty()) { g_Hidden.clear(); g_Alpha.clear(); g_RGB.clear(); return; }
+    static const bool noRGB = getenv("LT_NOBRUSHCOLOR") != nullptr;
+    static const bool traceRGB = getenv("LT_BRUSHCOLORTRACE") != nullptr;
+    std::map<std::string, BrushRGB> rgbByModel;
 
     std::set<std::string> visible;      // upper-case names of VISIBLE live objects
     std::map<std::string, float> alpha; // upper-case name -> alpha, translucent ones
@@ -525,7 +564,31 @@ void LTServerBrush_UpdateVisibility()
         visible.insert(Upper(p->m_sName));
         float a;
         if (!NoBrushAlpha() && BrushAlphaOf(p, &a)) alpha[Upper(p->m_sName)] = a;
+        if (!noRGB && (p->m_Color[0] != 255 || p->m_Color[1] != 255 || p->m_Color[2] != 255))
+        {
+            const auto m = g_BrushObjects.find(Upper(p->m_sName));
+            if (m != g_BrushObjects.end())
+                rgbByModel[m->second] = {{p->m_Color[0], p->m_Color[1], p->m_Color[2]}};
+        }
     }
+
+    if (traceRGB && rgbByModel != g_RGB)
+    {
+        for (const auto& entry : rgbByModel)
+        {
+            const auto old = g_RGB.find(entry.first);
+            if (old == g_RGB.end() || old->second != entry.second)
+                printf("[BRUSHCOLOR] t=%.2f %s RGB=(%u %u %u)\n", LTServerHost_Time(),
+                       entry.first.c_str(), (unsigned)entry.second[0],
+                       (unsigned)entry.second[1], (unsigned)entry.second[2]);
+        }
+        for (const auto& old : g_RGB)
+            if (!rgbByModel.count(old.first))
+                printf("[BRUSHCOLOR] t=%.2f %s RGB override cleared\n",
+                       LTServerHost_Time(), old.first.c_str());
+        fflush(stdout);
+    }
+    g_RGB.swap(rgbByModel);
 
     // The alpha by WORLD-MODEL name, which is what the renderers ask with.
     // LT_BRUSHTRACE=1 prints each change.
@@ -706,8 +769,14 @@ void LTServerBrush_Update()
             if (s_Moving.size() != g_Brushes.size()) s_Moving.assign(g_Brushes.size(), 0);
             const bool bNow = !g_MovedNow.empty() && g_MovedNow.back().m_nBrush == i;
             if (s_Moving[i] && !bNow)
-                printf("[BRUSH] t=%.2f %s came to rest: box (%.0f %.0f %.0f)..(%.0f %.0f %.0f)\n",
-                       LTServerHost_Time(), b.m_sName.c_str(), bmn[0], bmn[1], bmn[2], bmx[0], bmx[1], bmx[2]);
+            {
+                if (b.m_Tris.empty())
+                    printf("[BRUSH] t=%.2f %s came to rest (visual-only)\n",
+                           LTServerHost_Time(), b.m_sName.c_str());
+                else
+                    printf("[BRUSH] t=%.2f %s came to rest: box (%.0f %.0f %.0f)..(%.0f %.0f %.0f)\n",
+                           LTServerHost_Time(), b.m_sName.c_str(), bmn[0], bmn[1], bmn[2], bmx[0], bmx[1], bmx[2]);
+            }
             s_Moving[i] = bNow ? 1 : 0;
         }
     }

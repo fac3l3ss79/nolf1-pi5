@@ -342,7 +342,7 @@ const CLTScene::SkinEntry* CLTScene::LoadSkin(const std::string& sName)
 // objects
 // ----------------------------------------------------------------------- //
 
-LTSceneObject* CLTScene::CreateObject(const LTSceneCreateInfo& info)
+LTSceneObject* CLTScene::CreateObject(const LTSceneCreateInfo& info, bool bWorldMirror)
 {
     // ⚠️ Only the types this scene can actually represent. Everything else
     // returns 0 so the game takes its own failure path rather than holding a
@@ -395,6 +395,10 @@ LTSceneObject* CLTScene::CreateObject(const LTSceneCreateInfo& info)
     if (info.m_nType == OT_LIGHT && LTDynLightsEnabled()) { /* accepted */ }
     else if (info.m_nType == OT_CANVAS && !s_bNoCanvas) { /* accepted */ }
     else if (info.m_nType == OT_LINESYSTEM) { /* accepted */ }
+    // Server world brushes already draw through the world renderer. Their
+    // mirrors need only an object handle so client rays can read the original
+    // user flags (activation, gadget targeting, attached effects).
+    else if (info.m_nType == OT_WORLDMODEL && bWorldMirror) { /* handle only */ }
     else if (info.m_nType != OT_MODEL && info.m_nType != OT_CAMERA &&
         info.m_nType != OT_NORMAL && info.m_nType != OT_SPRITE &&
         info.m_nType != OT_CONTAINER &&
@@ -1530,7 +1534,15 @@ void* LTScene_CreateMirror(unsigned int nType,
     info.m_Flags  = nFlags;
     info.m_Flags2 = 0;
 
-    return (void*)g_Scene.CreateObject(info);
+    // Accept world-model mirrors without creating a second drawable brush.
+    // Keep normal ILTClient::CreateObject world-model requests unsupported.
+    static const bool s_bNoBrushMirror = []() {
+        const char* e = getenv("LT_NOBRUSHMIRROR");
+        const bool b = e && atoi(e) != 0;
+        if (b) { printf("[REP] LT_NOBRUSHMIRROR=1 -- world brush mirrors disabled\n"); fflush(stdout); }
+        return b;
+    }();
+    return (void*)g_Scene.CreateObject(info, nType == OT_WORLDMODEL && !s_bNoBrushMirror);
 }
 
 
@@ -2902,6 +2914,18 @@ static void SC_SetLightRadius(HLOCALOBJ hObj, float fRadius)
     p->m_fLightRadius = fRadius > 0.0f ? fRadius : 0.0f;
 }
 
+void LTScene_SetFlashlightFootprint(void* light, const LTFlashFootprint& footprint)
+{
+    LTSceneObject* p = Obj((HLOCALOBJ)light);
+    if (p && p->m_nType == OT_LIGHT) p->m_FlashFootprint = footprint;
+}
+
+void LTScene_SetPlayerFlashSoftFalloff(void* light, bool enabled)
+{
+    LTSceneObject* p = Obj((HLOCALOBJ)light);
+    if (p && p->m_nType == OT_LIGHT) p->m_bSoftFalloff = enabled;
+}
+
 static float SC_GetLightRadius(HLOCALOBJ hObj)
 {
     LTIMPL("ILTClient::GetLightRadius");
@@ -3464,6 +3488,20 @@ static void SC_GetCameraFOV(HLOCALOBJ hObj, float* pX, float* pY)
     if (pY) *pY = p->m_fFovY;
 }
 
+#if defined(__linux__)
+static LTRESULT SC_SetGlobalPanTexture(uint32 index,char* name)
+{
+    LTIMPL("ILTClient::SetGlobalPanTexture");
+    if (index!=GLOBALPAN_SKYSHADOW) return LT_ERROR;
+    return LTGetWorldScene()->SetSkyPanTexture(name)?LT_OK:LT_NOTFOUND;
+}
+static LTRESULT SC_SetGlobalPanInfo(uint32 index,float x,float z,float sx,float sz)
+{
+    LTIMPL("ILTClient::SetGlobalPanInfo");
+    if (index!=GLOBALPAN_SKYSHADOW) return LT_ERROR;
+    return LTGetWorldScene()->SetSkyPanInfo(x,z,sx,sz)?LT_OK:LT_ERROR;
+}
+#endif
 static void SC_SetGlobalLightScale(LTVector* pScale)
 {
     LTIMPL("ILTClient::SetGlobalLightScale");
@@ -3946,7 +3984,9 @@ public:
         for (int k = 0; k < 3; ++k) out.m_Pos[k] = p->m_Pos[k];
         for (int k = 0; k < 3; ++k) out.m_Color[k] = p->m_LightColor[k];
         out.m_fRadius = p->m_fLightRadius;
+        out.m_bSoftFalloff = p->m_bSoftFalloff;
         out.m_Flags = p->m_Flags;
+        out.m_FlashFootprint = p->m_FlashFootprint;
         return true;
     }
     mutable std::vector<LTDynamicParticle> m_PartScratch;
@@ -4595,6 +4635,10 @@ void LTScene_Wire(ILTClient* p)
     p->SetCameraFOV            = SC_SetCameraFOV;
     p->GetCameraFOV            = SC_GetCameraFOV;
     p->SetGlobalLightScale     = SC_SetGlobalLightScale;
+#if defined(__linux__)
+    p->SetGlobalPanTexture     = SC_SetGlobalPanTexture;
+    p->SetGlobalPanInfo        = SC_SetGlobalPanInfo;
+#endif
     p->GetGlobalLightScale     = SC_GetGlobalLightScale;
     p->SetCameraLightAdd       = SC_SetCameraLightAdd;
     p->GetCameraLightAdd       = SC_GetCameraLightAdd;

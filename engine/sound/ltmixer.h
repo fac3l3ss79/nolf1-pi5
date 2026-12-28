@@ -13,17 +13,16 @@
 // A mixer that only exists inside a CoreAudio render callback can only be
 // tested by ear, and "it made a noise" is not a check anyone else can repeat.
 //
-// ⚠️ WHAT IT IS NOT: the game's sound engine. No reverb, no occlusion, no
-// obstruction, no EAX filters, no doppler. Those are real entries in
-// ILTClientSoundMgr and they are declined explicitly rather than faked -- see
-// ltsoundmgr.cpp.
-//
+// Software stereo positioning, resampling, room reflections/reverb and
+// caller-controlled occlusion/obstruction. Not an EAX or HRTF emulation.
 // ----------------------------------------------------------------------- //
 
 #ifndef __LT_MIXER_H__
 #define __LT_MIXER_H__
 
 #include <vector>
+#include <array>
+#include <mutex>
 
 class CLTMixer
 {
@@ -52,12 +51,13 @@ public:
         float   m_fVolume;      // 0..1
         float   m_fPitch;       // 1 = as recorded
         bool    m_bLoop;
+        bool    m_bReverb;
         int     m_nPriority;    // the game's PlaySoundInfo priority (5et)
         const void* m_pTag;     // the caller's, for diagnostics only
 
         Params()
             : m_eMode(kLocal), m_fInner(0), m_fOuter(0),
-              m_fVolume(1.0f), m_fPitch(1.0f), m_bLoop(false),
+              m_fVolume(1.0f), m_fPitch(1.0f), m_bLoop(false), m_bReverb(false),
               m_nPriority(0), m_pTag(0)
         { m_Pos[0] = m_Pos[1] = m_Pos[2] = 0.0f; }
     };
@@ -83,16 +83,25 @@ public:
     // newest. A sound that is not heard still runs on, so a loop stays in step
     // and a one-shot ends when it would have. nChannels is the game's
     // MaxSWVoices (32).
-    void            SetChannels(unsigned int n) { m_nChannelsMax = n ? n : 32u; }
+    void            SetChannels(unsigned int n) { Guard lock(m_Mutex); m_nChannelsMax = n ? n : 32u; }
     // In earshot but no channel free for it -- the case a player hears as
     // "the sound did not play" (diagnostics).
     bool            IsStarved(unsigned int nVoice) const
-    { const Voice* p = Find(nVoice); return p && p->m_bEar && !p->m_bAudible; }
+    { Guard lock(m_Mutex); const Voice* p = Find(nVoice); return p && p->m_bEar && !p->m_bAudible; }
     void            Assign();
-    unsigned int    Dropped() const { return m_nDropped; }
-    unsigned int    PeakVoices() const { return m_nPeak; }
+    unsigned int    Dropped() const { Guard lock(m_Mutex); return m_nDropped; }
+    unsigned int    PeakVoices() const { Guard lock(m_Mutex); return m_nPeak; }
 
     CLTMixer();
+    struct Reverb {
+        float volume=0, reflection=0.02f, decay=1.0f, damping=1.0f;
+        bool underwater=false;
+    };
+    bool EnvironmentEnabled() const { return m_Environment; }
+    void SetReverb(const Reverb& value);
+    bool SetOcclusion(unsigned int voice, float level, bool obstruction);
+    bool GetOcclusion(unsigned int voice, float& level, bool obstruction) const;
+
 
     // Where the ears are. pRight3 must be the listener's RIGHT vector -- the
     // same `f x up` the camera uses, or sounds pan the wrong way.
@@ -113,12 +122,12 @@ public:
     void            SetVoicePosition(unsigned int nVoice, const float* pPos3);
     bool            GetVoicePosition(unsigned int nVoice, float* pPos3) const;
 
-    void            SetPaused(bool b) { m_bPaused = b; }
-    bool            GetPaused() const { return m_bPaused; }
+    void            SetPaused(bool b) { Guard lock(m_Mutex); m_bPaused = b; }
+    bool            GetPaused() const { Guard lock(m_Mutex); return m_bPaused; }
 
     // Master volume, 0..1.
     void            SetVolume(float f);
-    float           GetVolume() const { return m_fMaster; }
+    float           GetVolume() const { Guard lock(m_Mutex); return m_fMaster; }
 
     unsigned int    ActiveVoices() const;
 
@@ -138,8 +147,8 @@ public:
     bool            VoiceCursor(unsigned int nVoice, unsigned int& nFrame) const;
 
     // ⚠️ Fills nFrames INTERLEAVED stereo frames, replacing whatever is there.
-    // Callable from a device thread; the only mutable state it touches is each
-    // voice's own cursor.
+    // Callable from a device thread; serializes with short mixer operations.
+    // No decoding, device I/O, or memory allocation while rendering.
     void            Render(short* pOut, unsigned int nFrames);
 
     // ⚠️ RETIRES VOICES WITHOUT MIXING, and this is not a test convenience.
@@ -164,6 +173,21 @@ public:
     static float    DistanceGain(float fDistance, float fInner, float fOuter);
 
 private:
+    // Main operations are short (cache decode happens outside the mixer).
+    // Recursion is only for Play/SetListener -> Assign/ActiveVoices.
+    using Guard = std::lock_guard<std::recursive_mutex>;
+    mutable std::recursive_mutex m_Mutex;
+    bool m_Environment=true;
+    Reverb m_Reverb;
+    struct Delay {
+        std::vector<float> data;
+        size_t at=0;
+        float low=0, feedback=0;
+    };
+    std::array<Delay,4> m_Delays;
+    Delay m_Early;
+    float m_ReverbNorm=0,m_Wet=0, m_Damping=1, m_Reflection=0.02f*kRate;
+    void MixReverb(float in,float& left,float& right);
 
     struct Voice
     {
@@ -178,6 +202,9 @@ private:
         bool            m_bAudible = true;  // mixed, not just running (5et)
         bool            m_bEar = true;      // in earshot at the last Assign
         unsigned int    m_nSerial = 0;      // start order, newest wins a tie
+        float m_Occlusion=0,m_Obstruction=0;
+        float m_GainL=0,m_GainR=0,m_LowL=0,m_LowR=0,m_Filter=1;
+        bool m_Smoothed=false;
         unsigned int    m_nFreedGen = 0;    // render pass in which the main thread freed it
     };
 
@@ -199,7 +226,7 @@ private:
     // Render passes completed. A slot the MAIN thread frees (Stop, Assign's
     // victims) may still be read by a render pass in flight; it is reused only
     // once a later pass has finished. Written by the device thread.
-    volatile unsigned int m_nRenderGen = 1;
+    unsigned int m_nRenderGen = 1;
     std::vector<int>    m_Order;            // Assign's scratch
 };
 

@@ -129,6 +129,12 @@ bool            LTServerHost_GetPlayerTransform(float* pPos3, float* pQuat4);
 // The server's player object (HOBJECT), or null before one exists.
 void*           LTServerHost_PlayerHandle();
 
+// Resolve the visible hand-held weapon's Flash socket from the authoritative
+// server pose, without creating a replicated object or relying on last draw.
+// 1 = Flash socket, 2 = weapon attachment origin, 0 = no live visible weapon.
+int LTServerHost_GetWeaponFlash(void* hServer, float* pPos3, float* pQuat4);
+
+
 // ⚠️ THE CLIENT'S OLD WORLD CLOSES WHEN THE SERVER STARTS THE NEW ONE. Called
 // at the top of LoadWorld, before the old level's mirrors are reset and before
 // any new object exists -- so the client's OnExitWorld runs while its effects
@@ -201,6 +207,8 @@ void            LTServerHost_SetCommandQuery(LTServerCommandFn fn);
 // visible) -- installed into the world renderer by the host.
 int             LTServerHost_WorldObjectLive(unsigned int nWorldIndex);
 bool            LTServerHost_WorldObjectPose(unsigned int nWorldIndex, float* pPos3, float* pQuat4);
+struct LTSpriteDraw;
+bool            LTServerHost_WorldObjectSprite(unsigned int nWorldIndex, LTSpriteDraw& out);
 bool            LTServerHost_WorldObjectAnim(unsigned int nWorldIndex, int* pnAnim, float* pfSeconds, bool* pbLoop);
 
 // Per-class object and MID_UPDATE counts. See CLTServerObjects::DumpClassCensus.

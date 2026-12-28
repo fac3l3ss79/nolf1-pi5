@@ -34,16 +34,48 @@ bool initVideo() {
     return true;
 }
 void syncPointer();
-void capture() {
+bool captureRetryPending = false;
+Uint32 captureRetryAt = 0;
+
+// Relative mode is a request, not a guarantee. A compositor can reject it
+// transiently while a fullscreen window is acquiring keyboard/pointer focus.
+// Reconcile the actual SDL state without resetting working mouse deltas.
+void capture(bool immediate = false) {
     if (!win) return;
+    if (SDL_GetMouseFocus() == win) mouseInside = true;
     const SDL_bool on = (wantLook && focused) ? SDL_TRUE : SDL_FALSE;
-    const bool changed = SDL_GetRelativeMouseMode() != on;
-    if (changed && SDL_SetRelativeMouseMode(on) != 0 && on)
-        std::fprintf(stderr,"[SDL] mouse capture: %s\n",SDL_GetError());
-    // NOLF paints its own menu cursor. Do not also draw the SDL/OS cursor.
-    const bool hide = focused && (mouseInside || SDL_GetRelativeMouseMode());
-    SDL_ShowCursor(hide ? SDL_DISABLE : SDL_ENABLE);
-    if (changed && !on) syncPointer();
+    const SDL_bool before = SDL_GetRelativeMouseMode();
+    bool attempted = false;
+    if (before != on) {
+        const Uint32 now = SDL_GetTicks();
+        if (immediate || !captureRetryPending || Sint32(now-captureRetryAt) >= 0) {
+            attempted = true;
+            if (SDL_SetRelativeMouseMode(on) != 0) {
+                if (!captureRetryPending || envOn("LT_MOUSETRACE"))
+                    std::fprintf(stderr,"[SDL] mouse mode %s failed: %s\n",
+                                 on ? "relative" : "absolute", SDL_GetError());
+            }
+        }
+    }
+    const SDL_bool actual = SDL_GetRelativeMouseMode();
+    if (actual == on) captureRetryPending = false;
+    else if (attempted) {
+        // Also handle a backend acknowledging the request before applying it.
+        captureRetryPending = true;
+        captureRetryAt = SDL_GetTicks() + 200;
+    }
+
+    // The game always paints its menu cursor. Even if relative mode is
+    // temporarily unavailable, don't also show the OS cursor over gameplay.
+    const bool hide = focused && (mouseInside || wantLook || actual);
+    const int cursor = hide ? SDL_DISABLE : SDL_ENABLE;
+    if (immediate || attempted || SDL_ShowCursor(SDL_QUERY) != cursor)
+        SDL_ShowCursor(cursor);
+    if (envOn("LT_MOUSETRACE") && (immediate || attempted))
+        std::fprintf(stderr,"[SDL-MOUSE] focus=%d inside=%d requested=%d actual=%d cursor=%d\n",
+                     int(focused), int(mouseInside), int(on), int(actual),
+                     SDL_ShowCursor(SDL_QUERY));
+    if (before != actual && !actual && !on) syncPointer();
 }
 void logWindow() {
     int w=0,h=0,rw=0,rh=0;
@@ -74,6 +106,7 @@ void setFullscreen(bool on) {
         SDL_SetWindowSize(win,sw,sh);
     }
     logWindow();
+    capture(true);
     syncPointer();
 }
 SDL_Rect viewport(int w, int h) {
@@ -229,7 +262,7 @@ bool LTWindow_Open(int w,int h,const char* title) {
     mouseInside=SDL_GetMouseFocus()==win;
     if (envOn("LT_FULLSCREEN")) setFullscreen(true);
     else logWindow();
-    capture();
+    capture(true);
     syncPointer();
     return true;
 }
@@ -270,16 +303,16 @@ void LTWindow_PumpEvents() {
         case SDL_WINDOWEVENT:
             if (s.window.event==SDL_WINDOWEVENT_CLOSE) closing=true;
             if (s.window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
-                focused=false; capture(); e.m_Kind=LTInputEvent::kFocusLost; LTInput_Push(e);
+                focused=false; capture(true); e.m_Kind=LTInputEvent::kFocusLost; LTInput_Push(e);
             }
             if (s.window.event==SDL_WINDOWEVENT_FOCUS_GAINED) {
-                focused=true; mouseInside=SDL_GetMouseFocus()==win; capture(); syncPointer();
+                focused=true; mouseInside=SDL_GetMouseFocus()==win; capture(true); syncPointer();
             }
             if (s.window.event==SDL_WINDOWEVENT_ENTER) {
-                mouseInside=true; capture(); syncPointer();
+                mouseInside=true; capture(true); syncPointer();
             }
-            if (s.window.event==SDL_WINDOWEVENT_LEAVE) { mouseInside=false; capture(); }
-            if (s.window.event==SDL_WINDOWEVENT_SIZE_CHANGED) { logWindow(); syncPointer(); }
+            if (s.window.event==SDL_WINDOWEVENT_LEAVE) { mouseInside=false; capture(true); }
+            if (s.window.event==SDL_WINDOWEVENT_SIZE_CHANGED) { logWindow(); capture(true); syncPointer(); }
             break;
         case SDL_KEYDOWN: case SDL_KEYUP:
             if (s.type==SDL_KEYDOWN && !s.key.repeat &&
@@ -329,13 +362,24 @@ void LTWindow_PumpEvents() {
         default: break;
         }
     }
+    // Focus and mode events can be reordered or coalesced by SDL/Wayland.
+    // Retry an unsuccessful mode switch on subsequent frames, and recover
+    // the software cursor after a late pointer-enter/focus transition.
+    const bool wasInside = mouseInside;
+    capture();
+    if (!wasInside && mouseInside) syncPointer();
 }
 bool LTWindow_ShouldClose() { return closing; }
 void LTWindow_RequestClose() { closing=true; }
 extern "C" void NOLF1_RequestQuit() { LTWindow_RequestClose(); }
 void* LTWindow_GetContentView() { return nullptr; }
 void LTWindow_SetTitle(const char* text) { if (win) SDL_SetWindowTitle(win,text); }
-void LTWindow_SetMouseLook(bool on) { if (wantLook!=on) { wantLook=on; capture(); } }
+void LTWindow_SetMouseLook(bool on) {
+    const bool changed = wantLook != on;
+    wantLook=on;
+    if (changed) captureRetryPending=false;
+    capture(changed);
+}
 bool LTWindow_GetMouseLook() { return wantLook; }
 bool LTWindow_ScreenSize(int* w,int* h) {
     if (!LTWindow_Wanted() || !initVideo()) return false;
@@ -356,7 +400,7 @@ bool LTWindow_IsFullScreen() { return win && (fullWanted || (SDL_GetWindowFlags(
 bool LTWindow_WaitForRefresh() { return false; }
 double LTWindow_RefreshInterval() { return 0.0; }
 void LTWindow_Close() {
-    wantLook=false; focused=false; mouseInside=false; capture();
+    wantLook=false; focused=false; mouseInside=false; capture(true);
     if (win) SDL_ShowCursor(SDL_ENABLE);
     if (win) SDL_StopTextInput();
     if(texture) SDL_DestroyTexture(texture);
@@ -366,4 +410,5 @@ void LTWindow_Close() {
     texture=nullptr; renderer=nullptr; win=nullptr;
     if(videoInit) SDL_QuitSubSystem(SDL_INIT_VIDEO);
     videoInit=false; fullWanted=false; sw=sh=0;
+    captureRetryPending=false; captureRetryAt=0;
 }

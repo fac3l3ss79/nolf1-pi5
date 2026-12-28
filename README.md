@@ -11,6 +11,12 @@ The upstream Metal renderer has been adapted to OpenGL ES 3.1 for the VideoCore 
 - OpenGL ES 3.1 hardware renderer, separate 3D resolution scaling, and a software-rendering fallback.
 - Restored sky objects, moon and water reflections, snow and other particle effects, flashlight beam and intro credits.
 - Selective two-sided rendering for the rotating UNITY logo and smoother continuous gray smoke.
+- Progressive, soft flashlight beams for the player and NPCs, with continuous gradients and distance-dependent illumination.
+- Improved model lighting, translucency, scripted brush colour/indicator lights, environmental reflections and additive flares.
+- More reliable mouse capture, movement unlock, interaction feedback and paginated intelligence messages.
+- Improved dialogue skipping, attachment visibility/transforms, and character animation cross-fades.
+- Optional VideoCore-friendly skinning, planar-reflection scaling, filtering/MSAA, atmospheric effects, particle ordering and spatial audio controls.
+- Native graphical launcher (`launch-rpi5.py`) alongside the existing shell launcher.
 
 ## Requirements
 
@@ -60,7 +66,33 @@ The log should report OpenGL ES 3.1 or later and V3D, rather than llvmpipe. Use 
 
 ## Status
 
-The ARM64 build and synthetic rendering regression tests pass. Raspberry Pi 5 gameplay and the repaired intro effects have been tested by the project maintainer; complete mission-by-mission validation and GPU performance improvements are ongoing. GPU skinning may fall back to the CPU, and the flashlight remains a visual approximation.
+The consolidated source integrates the latest compatibility patches into the
+engine, rather than requiring users to apply individual patches. Superseded
+variants and the earlier experimental Stages 1 and 4 are not included.
+
+The combined source has passed asset-free checks for animation continuity, model
+transparency, flashlight geometry, intelligence-message layout, attachment
+transforms, audio and launcher behaviour; all combined GLES shader variants
+compiled and linked in a desktop Mesa OpenGL ES context. The latest full ARM64
+build, GLES draw tests on V3D and mission-by-mission gameplay still require
+validation on Raspberry Pi 5. Some rendering improvements are approximations
+of the original renderer and can be compared using the documented legacy
+switches.
+
+### Additional performance and troubleshooting controls
+
+- `LT_GLES_SKIN=cpu` selects CPU model skinning, useful if GPU skinning is slower
+  on the Pi. See [Stage 2](README-rpi5-stage2-skinning.md).
+- `LT_GPU_REFLECTION_SCALE=0.75` and `LT_GLES_LEGACY_REFLECTIONS=1` tune or
+  disable reflection optimizations. See [Stage 3](README-rpi5-stage3-reflections.md).
+- [Atmospheric lighting](README-rpi5-stage5-atmosphere.md),
+  [particle sorting](README-rpi5-stage6-particles.md),
+  [filtering and MSAA](README-rpi5-stage7.md),
+  [spatial audio](README-rpi5-stage8.md),
+  [engine transforms](README-rpi5-stage9-engine.md), and
+  [graphical launcher](README-rpi5-stage10-launcher.md).
+- `LT_LEGACYANIMFADE=1` restores the old single-key animation fade for
+  comparison when investigating cinematic transitions.
 
 ## Credits and game data
 

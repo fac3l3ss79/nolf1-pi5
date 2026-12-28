@@ -52,6 +52,7 @@
 
 #include <vector>
 #include <cstddef>
+#include <memory>
 
 class CLTABCModel;
 struct LTABCVertex;
@@ -145,12 +146,28 @@ namespace LTModelDraw
     // first frame, by the share of the blend done (donor animtracker.cpp
     // trk_SetCurAnim copies m_Cur to m_Prev; transformmaker.cpp InitTransform
     // blends them). m_fWeight is that share: 0 = all the old key, toward 1.
+    // A frozen, interpolated main-tracker pose, captured at the instant
+    // of a transition. LOCAL transforms keep bone lengths and hierarchy
+    // intact; extra trackers and node callbacks are still applied live.
+    struct TransitionPose
+    {
+        struct Local { float pos[3]; float quat[4]; };
+        std::vector<Local> nodes;
+        float origin[3] = {0.0f, 0.0f, 0.0f};
+    };
+
     struct BlendFrom
     {
-        unsigned int    m_nAnim;        // the animation faded FROM
-        unsigned int    m_nKey;         // its key at the switch
-        float           m_fWeight;      // the NEW pose's weight, [0, 1)
+        unsigned int    m_nAnim = 0;
+        unsigned int    m_nKey = 0;     // fallback for legacy single-key fades
+        float           m_fWeight = 1.0f;
+        std::shared_ptr<const TransitionPose> m_pSnapshot;
     };
+    bool CaptureTransitionPose(const CLTABCModel& model, unsigned int nAnim,
+                               unsigned int nKey0, unsigned int nKey1, float fFrac,
+                               const BlendFrom* pFrom, TransitionPose& out);
+    void BlendOriginOffset(const CLTABCModel& model, unsigned int nAnim,
+                           const BlendFrom* pFrom, float* out3);
     bool    BuildPoseSpan(const CLTABCModel& model, unsigned int nAnim,
                           unsigned int nKey0, unsigned int nKey1, float fFrac,
                           LTModelPose& out, NodeHook pHook, void* pHookUser,
@@ -180,6 +197,13 @@ namespace LTModelDraw
     // (LT_HIDEPIECE, LT_LIGHTONLY, LT_SKINPERCORNER, LT_BIGTRI, LT_NOMIRRORU):
     // a GPU backend must then hand the model to Draw instead.
     bool    CpuOnlyInstrument();
+
+    // Small source-over models need a camera-dependent face order because
+    // blended draws test depth but do not write it. Also used to keep these
+    // meshes out of the GPU skinning path (whose indices are in file order).
+    bool    AlphaFaceSortNeeded(const CLTABCModel& model,
+                                const LT3DTexture* pSkins, int nSkins, int nLod);
+
 
     // ⚠️ DOES THIS ANIMATION PRODUCE A PHYSICALLY POSSIBLE SKELETON?
     //

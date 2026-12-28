@@ -75,6 +75,11 @@ HANDWRITTEN = {
     # object and no subclass can stand in for it -- the base methods themselves
     # must be real. As stubs they left every AI rotation uninitialised, and a
     # garbage quaternion shears a model: the NPCs were flat discs.
+    # The host now uses the real shared transform interface on both sides.
+    'ILTTransform': {
+        'Get', 'Set', 'GetPos', 'GetRot', 'ToMatrix', 'FromMatrix',
+        'Inverse', 'Multiply', 'Difference',
+    },
     'ILTMath': {
         'GetRotationVectors', 'InterpolateRotation', 'SetupEuler',
         'SetupTransformationMatrix', 'SetupTranslationMatrix',
@@ -90,6 +95,7 @@ HANDWRITTEN = {
 HANDWRITTEN_FILE = {
     'ILTCSBase': 'engine/shared/ltmessage.cpp',
     'ILTMath':   'engine/kernel/math/ltmathlt.cpp',
+    'ILTTransform': 'engine/kernel/math/ltmathlt.cpp',
 }
 
 # Return-type -> expression producing a defined value.

@@ -17,7 +17,37 @@
 #include "VarTrack.h"
 #include "BaseScaleFX.h"
 #include "MsgIDs.h"
+#if defined(__linux__)
+#include "ltplayerflash.h"
+#endif
 #include "VehicleMgr.h"
+#if defined(__linux__)
+#include "ltflashfootprint.h"
+#include <cstdlib>
+#include <cstring>
+
+static bool AlignedGuardFlashlight()
+{
+    static const bool enabled = []() {
+        const char* e = getenv("LT_FLASH_ALIGN");
+        return !getenv("LT_FLASH_LEGACY") && !(e && strcmp(e, "0") == 0);
+    }();
+    return enabled;
+}
+
+static float GuardFlashlightSpread()
+{
+    static const float spread = []() {
+        const char* e = getenv("LT_FLASH_SPREAD");
+        if (!e || !*e) return 2.5f;
+        char* end = 0;
+        const float value = strtof(e, &end);
+        if (end == e || *end != '\0' || !std::isfinite(value)) return 2.5f;
+        return value < 1.0f ? 1.0f : (value > 4.0f ? 4.0f : value);
+    }();
+    return spread;
+}
+#endif
 
 extern CGameClientShell* g_pGameClientShell;
 
@@ -235,6 +265,22 @@ void CFlashLight::Update()
     const LTBOOL bHit = g_pLTClient->IntersectSegment(&qInfo, &iInfo);
     if (bHit) vEndPos = iInfo.m_Point;
 
+#if defined(__linux__)
+    // Shared flashlight rendering for the on-foot player and remote AI.
+    // Vehicles and third-person player retain their previous behavior.
+    const bool bPlayerBeam = !hEmitter && g_pGameClientShell->IsFirstPerson() &&
+        !g_pGameClientShell->GetMoveMgr()->GetVehicleMgr()->IsVehiclePhysics() &&
+        !getenv("LT_FLASH_LEGACY") && !getenv("LT_PLAYERFLASH_LEGACY");
+    const bool bGuardBeam = hEmitter && !getenv("LT_FLASH_LEGACY") &&
+                            !getenv("LT_NPCFLASH_LEGACY");
+    const bool bSharedBeam = bPlayerBeam || bGuardBeam;
+    // The local view needs a natural perspective profile, not the
+    // external-camera taper used for a remote flashlight.
+    const bool bPlayerProfile = bPlayerBeam && !getenv("LT_PLAYERFLASH_PROFILE_LEGACY");
+    LTScene_SetPlayerFlashSoftFalloff((void*)m_hLight,
+        bPlayerProfile && !getenv("LT_PLAYERFLASH_SPOT_LEGACY"));
+#endif
+
     m_fServerUpdateTimer += g_pGameClientShell->GetFrameTime();
 	if (m_fServerUpdateTimer > g_cvarFLServerUpdateTime.GetFloat())
 	{
@@ -255,11 +301,17 @@ void CFlashLight::Update()
     LTVector vLightPos = vEndPos;
 #if defined(__linux__)
     const bool bLegacyFlash = getenv("LT_FLASH_LEGACY") != 0;
+    const bool bAlignedGuard = AlignedGuardFlashlight() && hEmitter != LTNULL;
+    LTFLOAT fSetback = 0.0f;
     if (bHit && !bLegacyFlash)
     {
         LTVector vBack = vPos-vEndPos;
         LTFLOAT fBack = vBack.Mag();
-        if (fBack > 0.01f) vLightPos += vBack * ((fBack < 4.0f ? fBack*0.5f : 2.0f)/fBack);
+        if (fBack > 0.01f)
+        {
+            fSetback = fBack < 4.0f ? fBack*0.5f : 2.0f;
+            vLightPos += vBack * (fSetback/fBack);
+        }
     }
 #endif
     g_pLTClient->SetObjectPos(m_hLight, &vLightPos);
@@ -271,11 +323,77 @@ void CFlashLight::Update()
 
     LTFLOAT fLightRadius = g_cvarFLMinLightRadius.GetFloat() +
 		((g_cvarFLMaxLightRadius.GetFloat() - g_cvarFLMinLightRadius.GetFloat()) * fDist / g_cvarFLMaxLightDist.GetFloat());
+#if defined(__linux__)
+    if (bSharedBeam)
+    {
+        static const float playerSpread = LTPlayerFlashSpread(getenv("LT_PLAYERFLASH_SPREAD"));
+        static const float npcSpread = LTPlayerFlashSpread(getenv("LT_NPCFLASH_SPREAD"));
+        // Maintain angular coverage. Don't put a point light in empty air.
+        fLightRadius = bHit ? LTPlayerFlashRadius(fDist, fLightRadius,
+                            g_cvarFLMaxLightRadius.GetFloat(),
+                            bPlayerBeam ? playerSpread : npcSpread) : 0.0f;
+        if (bPlayerProfile)
+        {
+            static const float spotSpread = LTFlashProfileValue(
+                getenv("LT_PLAYERFLASH_SPOT_SPREAD"), 0.28f, 0.04f, 0.60f);
+            fLightRadius = bHit ? LTFlashProfileSpotRadius(fDist,
+                g_cvarFLMinLightRadius.GetFloat(), g_cvarFLMaxLightRadius.GetFloat(),
+                spotSpread) : 0.0f;
+        }
+    }
+#endif
 
+#if defined(__linux__)
+    float fAlignedStart = 0.0f, fAlignedEnd = 0.0f;
+    const float spread = GuardFlashlightSpread();
+    LTFlashFootprint footprint;
+    if (bAlignedGuard)
+    {
+        LTFlashBeamWidths(fDist, g_cvarFLBeamMinRadius.GetFloat(),
+                          g_cvarFLBeamRadius.GetFloat(), fAlignedStart, fAlignedEnd);
+        // The beam ribbon is only the bright core of the illumination.
+        // On a miss at the guard's short 200-unit cast limit, keep the old
+        // endpoint light but constrain it to the same forward cone; nearby
+        // receivers can still be lit even if the central ray hit nothing.
+        // spread=1 gives the exact previous alignment-patch behavior.
+        const float litWidth = LTFlashSpreadWidth(fAlignedEnd, spread);
+        if (bHit || spread > 1.0f)
+        {
+            const float rayFrom[3] = {vPos.x, vPos.y, vPos.z};
+            const float rayHit[3] = {vEndPos.x, vEndPos.y, vEndPos.z};
+            footprint = LTMakeFlashFootprint(rayFrom, rayHit,
+                                              fAlignedStart, litWidth, fSetback);
+        }
+        if (!footprint.active()) fLightRadius = 0.0f;
+        else if (spread > 1.0f)
+            fLightRadius = LTFlashSpreadBoundingRadius(fLightRadius, litWidth);
+        LTScene_SetFlashlightFootprint((void*)m_hLight, footprint);
+    }
+#endif
     g_pLTClient->SetLightRadius(m_hLight, fLightRadius);
+#if defined(__linux__)
+    // Optional older guard-spread code can create a radius on a miss.
+    // Do not let that compatibility path reintroduce a floating light.
+    if (bGuardBeam && !bHit && fLightRadius > 0.0f)
+    {
+        fLightRadius = 0.0f;
+        g_pLTClient->SetLightRadius(m_hLight, 0.0f);
+    }
+#endif
 
     LTVector vColor = LTVector(GetRandom(235.0f, 255.0f), GetRandom(235.0f, 255.0f), GetRandom(200.0f, 235.0f));;
     LTVector vLightColor = vColor / 255.0f;
+#if defined(__linux__)
+    if (bPlayerProfile)
+    {
+        // Only alter this light's intensity and tint, not world gamma or
+        // dynamic lighting for guards, muzzle flashes or scripted effects.
+        static const float gain = LTFlashProfileValue(
+            getenv("LT_PLAYERFLASH_SPOT_GAIN"), 0.46f, 0.0f, 1.5f);
+        vLightColor *= gain;
+        vLightColor.z *= 0.96f;
+    }
+#endif
 
     g_pLTClient->SetLightColor(m_hLight, vLightColor.x, vLightColor.y, vLightColor.z);
 
@@ -285,9 +403,22 @@ void CFlashLight::Update()
         static unsigned nFrame = 0;
         if ((nFrame++ % 60) == 0)
         {
+            if (bPlayerBeam)
+                printf("[PLAYERFLASH] centered-ribbon=1 hit=%d dist=%.1f radius=%.1f spread=%.2f\n",
+                       (int)bHit, fDist, fLightRadius,
+                       LTPlayerFlashSpread(getenv("LT_PLAYERFLASH_SPREAD")));
+            if (bGuardBeam)
+                printf("[NPCFLASH] centered-ribbon=1 hit=%d dist=%.1f radius=%.1f maxRange=%.1f\n",
+                       (int)bHit, fDist, fLightRadius,
+                       LTNPCFlashRange(getenv("LT_NPCFLASH_RANGE")));
             printf("[FLASH] hit=%d dist=%.1f radius=%.1f origin=(%.1f %.1f %.1f) end=(%.1f %.1f %.1f) beam=%g\n",
                    (int)bHit, fDist, fLightRadius, vPos.x, vPos.y, vPos.z,
                    vEndPos.x, vEndPos.y, vEndPos.z, g_cvarFLPolyBeam.GetFloat());
+            if (bAlignedGuard)
+                printf("[FLASH-ALIGN] active=%d spread=%.2f beam=%.1f->%.1f litWidth=%.1f light=(%.1f %.1f %.1f) axis=(%.3f %.3f %.3f)\n",
+                       (int)footprint.active(), spread, fAlignedStart, fAlignedEnd,
+                       2.0f*footprint.endRadius, vLightPos.x, vLightPos.y, vLightPos.z,
+                       footprint.axis[0], footprint.axis[1], footprint.axis[2]);
             fflush(stdout);
         }
     }
@@ -335,9 +466,74 @@ void CFlashLight::Update()
             if (pls.fMaxWidth < pls.fMinWidth) pls.fMaxWidth = pls.fMinWidth;
             pls.bAlignFlat = LTFALSE;
             pls.nWidthStyle = PLWS_SMALL_TO_BIG;
+            if (bAlignedGuard)
+            {
+                // Keep the visible shaft narrow; the light footprint may be wider.
+                pls.fMinWidth = fAlignedStart;
+                pls.fMaxWidth = fAlignedEnd;
+            }
         }
 #endif
 		pls.nNumSegments		= (int)g_cvarFLNumSegments.GetFloat();
+#if defined(__linux__)
+        if (bSharedBeam)
+        {
+            // The old single ribbon puts its brightest edge off the ray
+            // and its textured cap across the impact pool. Draw a symmetric
+            // diffuse ribbon, with its spine running to the actual hit.
+            // Start slightly forward of the eye so the perspective near
+            // plane does not magnify a wide ribbon over the HUD.
+            // NPCs have an actual world-space lens: no camera-near-plane
+            // lead is needed, and both cast and ribbon begin at that lens.
+            const float lead = !bPlayerBeam ? 0.0f :
+                               (fDist*0.25f < 12.0f ? fDist*0.25f : 12.0f);
+            vPos += vDir * lead;
+            pls.vStartPos = vPos;
+            pls.pTexture = LTNULL;
+            pls.dwColorOp = LTOP_SELECTDIFFUSE;
+            pls.bCenteredRibbon = LTTRUE;
+            // All AI flashlights, including scripted cutscenes, use the same
+            // continuous gradient as the player without changing their lens,
+            // cast endpoint, taper, colour or dynamic light.
+            pls.bNPCFlashGradient = bGuardBeam && !getenv("LT_NPCFLASH_GRADIENT_LEGACY")
+                ? LTTRUE : LTFALSE;
+            if (bGuardBeam && getenv("LT_FLASHTRACE"))
+            {
+                static bool reportedGradient = false;
+                if (!reportedGradient)
+                {
+                    reportedGradient = true;
+                    printf("[NPCFLASH-GRADIENT] analytic=%d\n", (int)pls.bNPCFlashGradient);
+                    fflush(stdout);
+                }
+            }
+            pls.bAlignFlat = LTFALSE;
+            pls.nWidthStyle = PLWS_SMALL_TO_BIG;
+            pls.nNumSegments = 1;
+            const float w = pls.fMinWidth + (bPlayerBeam ? 0.08f : 0.20f)*fDist;
+            if (w < pls.fMaxWidth) pls.fMaxWidth = w;
+            if (pls.fMaxWidth < pls.fMinWidth) pls.fMaxWidth = pls.fMinWidth;
+            // Keep the soft shaft proportional to the actual receiving
+            // pool, rather than the old narrow FLBeamRadius cap alone.
+            static const float fill = LTFlashBeamFill(getenv("LT_FLASH_BEAM_FILL"));
+            pls.fMaxWidth = LTFlashBeamEndWidth(pls.fMaxWidth, fLightRadius, fill);
+            if (bPlayerProfile)
+            {
+                static const float shaftSpread = LTFlashProfileValue(
+                    getenv("LT_PLAYERFLASH_SHAFT_SPREAD"), 0.22f, 0.04f, 0.45f);
+                pls.bPlayerFlashProfile = LTTRUE;
+                // Keep physical widening with distance independently of the
+                // radius of the endpoint's spherical dynamic light.
+                pls.fMaxWidth = LTFlashProfileEndWidth(pls.fMinWidth, fDist,
+                    shaftSpread, g_cvarFLBeamRadius.GetFloat());
+                // Subtle warm beam; preserve the authored alpha setting.
+                pls.vInnerColorStart.z *= 0.96f;
+                pls.vInnerColorEnd.z *= 0.96f;
+                pls.vOuterColorStart.z *= 0.96f;
+                pls.vOuterColorEnd.z *= 0.96f;
+            }
+        }
+#endif
 
         LTBOOL bUpdateBeam = LTTRUE;
 
@@ -548,9 +744,34 @@ void CFlashLightAI::GetLightPositions(LTVector& vStartPos, LTVector& vEndPos, LT
 				if ( LT_OK == g_pMathLT->GetRotationVectors(rRot, vRight, vUp, vForward) )
 				{
 					vStartPos = vPos - vUp*4.0f + vForward*8.0f;
+#if defined(__linux__)
+                    if (!getenv("LT_FLASH_LEGACY") && !getenv("LT_NPCFLASH_LEGACY"))
+                    {
+                        // Cast from the same world-space lens that emits the
+                        // visible beam. The old 200-unit endpoint could stop
+                        // in mid-air even with a wall directly ahead.
+                        static const float range = LTNPCFlashRange(getenv("LT_NPCFLASH_RANGE"));
+                        vForward.Norm();
+                        vEndPos = vStartPos + vForward*range;
+                        vUOffset.Init();
+                        vROffset.Init();
+                        return;
+                    }
+#endif
 					vEndPos = vPos + vForward*200.0f;
 					vUOffset = vUp;
 					vROffset = vRight;
+#if defined(__linux__)
+                    if (AlignedGuardFlashlight())
+                    {
+                        // Start at the original lens offset from the animated
+                        // LeftHand socket. Cast along its forward axis FROM
+                        // that point, and do not offset the visible ray again.
+                        vEndPos = vStartPos + vForward*200.0f;
+                        vUOffset.Init();
+                        vROffset.Init();
+                    }
+#endif
 				}
 			}
 		}

@@ -27,6 +27,11 @@
 #include "MsgIDs.h"
 #include "PlayerShared.h"
 #include "VolumeBrushFX.h"
+#if defined(__linux__)
+#include <cmath>
+#include <cstdlib>
+#include <cstdio>
+#endif
 
 extern CGameClientShell* g_pGameClientShell;
 extern CClientButeMgr* g_pClientButeMgr;
@@ -174,10 +179,7 @@ CCharacterFX::~CCharacterFX()
 		g_pModelLT->RemoveTracker(m_hServerObject, &m_aAnimTrackers[iAnimTracker]);
 	}
 
-	if (m_hDialogueSnd)
-	{
-		g_pLTClient->KillSound(m_hDialogueSnd);
-	}
+	StopDialoguePlayback();
 
 	if (m_hVehicleSound)
 	{
@@ -615,19 +617,34 @@ void CCharacterFX::HandleDialogueMsg(HMESSAGEREAD hMessage)
 	    g_pLTClient->FreeString(hSound);
 	}
 
-	if (m_hDialogueSnd)
-	{
-		g_pLTClient->KillSound(m_hDialogueSnd);
-        m_hDialogueSnd = LTNULL;
-
-        g_pInterfaceMgr->ClearSubtitle();
-	}
+	StopDialogueSound();
 
 	if (*szSound && fRadius > 0.0f)
 	{
 		m_bSubtitle = LTFALSE;
 		m_hDialogueSnd = PlayLipSyncSound(szSound, fRadius, m_bSubtitle);
 	}
+}
+
+// Stop only speech owned by this character. Both plain dialogue and
+// lip-synced dialogue are played on the client and can outlive the actor.
+void CCharacterFX::StopDialogueSound()
+{
+	if (m_hDialogueSnd)
+	{
+		if (g_pLTClient)
+			g_pLTClient->KillSound(m_hDialogueSnd);
+		if (m_bSubtitle && g_pInterfaceMgr)
+			g_pInterfaceMgr->ClearSubtitle();
+	}
+	m_hDialogueSnd = LTNULL;
+	m_bSubtitle = LTFALSE;
+}
+
+void CCharacterFX::StopDialoguePlayback()
+{
+	StopDialogueSound();
+	m_NodeController.StopLipSync();
 }
 
 // ----------------------------------------------------------------------- //
@@ -658,13 +675,7 @@ void CCharacterFX::UpdateSounds()
 	{
 		if (g_pLTClient->IsDone(m_hDialogueSnd))
 		{
-			g_pLTClient->KillSound(m_hDialogueSnd);
-		 m_hDialogueSnd = LTNULL;
-
-			if (m_bSubtitle)
-			{
-				g_pInterfaceMgr->ClearSubtitle();
-			}
+			StopDialogueSound();
 		}
 	}
 
@@ -2349,12 +2360,69 @@ void CCharacterFX::PlayTaunt(uint32 nTauntId, LTBOOL bForce)
 //
 // ----------------------------------------------------------------------- //
 
+#if defined(__linux__)
+// Only world geometry and brush surfaces can tell us whether the air
+// should show breath. Do not let a character or its attached prop mask
+// the floor beneath them.
+static LTBOOL BreathGroundFilter(HOBJECT hObj, void*)
+{
+    return IsMainWorld(hObj) || g_pLTClient->GetObjectType(hObj) == OT_WORLDMODEL;
+}
+#endif
+
 void CCharacterFX::UpdateBreathFX()
 {
-	if (m_eLastSurface == ST_UNKNOWN) return;
-
-	SURFACE* pSurf = g_pSurfaceMgr->GetSurface(m_eLastSurface);
-	if (!pSurf || !pSurf->bShowBreath) return;
+    SurfaceType eBreathSurface = m_eLastSurface;
+#if defined(__linux__)
+    // Footstep keys may never have run for a scripted, stationary NPC.
+    // Probe only when a breath is due; retry at most every two seconds
+    // on warm surfaces or if a socket is temporarily unavailable.
+    const bool bFixBreath = !m_cs.bIsPlayer && !IsMultiplayerGame() &&
+                             !getenv("LT_LEGACY_NPC_SMOKE");
+    if (bFixBreath)
+    {
+        if (!m_BreathTimer.Stopped()) return;
+        if (!(g_pLTClient->GetObjectFlags(m_hServerObject) & FLAG_VISIBLE))
+        {
+            m_BreathTimer.Start(2.0f);
+            return;
+        }
+        LTVector pos, dims(0,0,0);
+        g_pLTClient->GetObjectPos(m_hServerObject, &pos);
+        g_pPhysicsLT->GetObjectDims(m_hServerObject, &dims);
+        float reach = dims.y + 32.0f;
+        if (!std::isfinite(reach) || reach < 50.0f) reach = 50.0f;
+        if (reach > 128.0f) reach = 128.0f;
+        ClientIntersectQuery query;
+        ClientIntersectInfo hit;
+        query.m_From = pos;
+        query.m_To = pos;
+        query.m_To.y -= reach;
+        query.m_Flags = IGNORE_NONSOLID | INTERSECT_OBJECTS | INTERSECT_HPOLY;
+        query.m_FilterFn = BreathGroundFilter;
+        if (g_pLTClient->IntersectSegment(&query, &hit))
+        {
+            // Use the actual floor material, even if the last footstep
+            // was on a different material. The footprint cache is untouched.
+            eBreathSurface = GetSurfaceType(hit);
+        }
+        if (getenv("LT_NPCSMOKETRACE"))
+        {
+            SURFACE* floor = g_pSurfaceMgr->GetSurface(eBreathSurface);
+            printf("[NPC-BREATH] obj=%p surface=%d cold=%d origin=(%.1f %.1f %.1f)\n",
+                   (void*)m_hServerObject, (int)eBreathSurface,
+                   floor ? (int)floor->bShowBreath : 0, pos.x,pos.y,pos.z);
+        }
+    }
+#endif
+    SURFACE* pSurf = eBreathSurface == ST_UNKNOWN ? LTNULL : g_pSurfaceMgr->GetSurface(eBreathSurface);
+    if (!pSurf || !pSurf->bShowBreath)
+    {
+#if defined(__linux__)
+        if (bFixBreath) m_BreathTimer.Start(2.0f);
+#endif
+        return;
+    }
 
 	// If it is time to do a breath, do it...
 
@@ -2401,6 +2469,21 @@ void CCharacterFX::UpdateBreathFX()
 				sm.vMaxDriftVel			+= (vF * fVel * 1.25);
 				sm.fVolumeRadius		= g_pClientButeMgr->GetBreathFXAttributeFloat("Volume");
 				sm.fRadius				= g_pClientButeMgr->GetBreathFXAttributeFloat("Radius");
+#if defined(__linux__)
+                if (bFixBreath)
+                {
+                    // The particle engine treats the radius as world units,
+                    // while SetupSystem divides the authored value by UI
+                    // width. Use the original 640-wide reference here.
+                    uint32 w=0,h=0;
+                    g_pLTClient->GetSurfaceDims(g_pLTClient->GetScreenSurface(), &w, &h);
+                    if (w) sm.fRadius *= float(w)/640.0f;
+                    // Chin is just inside the face on some models; keep
+                    // the puff just outside rather than depth-hidden.
+                    sm.vPos += vF * 2.0f;
+                    sm.vPos.y += 2.0f;
+                }
+#endif
 				sm.fMinParticleLife		= g_pClientButeMgr->GetBreathFXAttributeFloat("MinPLife");
 				sm.fMaxParticleLife		= g_pClientButeMgr->GetBreathFXAttributeFloat("MaxPLife");
 				sm.nNumParticles		= g_pClientButeMgr->GetBreathFXAttributeInt("NumParticles");
@@ -2412,14 +2495,32 @@ void CCharacterFX::UpdateBreathFX()
 				CSFXMgr* psfxMgr = g_pGameClientShell->GetSFXMgr();
 				if (psfxMgr)
 				{
-					psfxMgr->CreateSFX(SFX_SMOKE_ID, &sm);
+                    CSpecialFX* puff = psfxMgr->CreateSFX(SFX_SMOKE_ID, &sm);
+#if defined(__linux__)
+                    if (bFixBreath && getenv("LT_NPCSMOKETRACE"))
+                        printf("[NPC-BREATH] emit=%d tex=%s count=%u radius=%.2f alpha=%.2f..%.2f pos=(%.1f %.1f %.1f)\n",
+                               puff != LTNULL, (const char*)(LPCSTR)str,
+                               (unsigned)sm.nNumParticles, sm.fRadius,
+                               sm.fStartParticleAlpha, sm.fEndParticleAlpha,
+                               sm.vPos.x,sm.vPos.y,sm.vPos.z);
+#else
+                    (void)puff;
+#endif
 				}
 
                 g_pLTClient->FreeString(sm.hstrTexture);
 
 				m_BreathTimer.Start(g_vtBreathTime.GetFloat() * GetRandom(0.75f, 1.25f));
+                return;
 			}
 		}
+#if defined(__linux__)
+        if (bFixBreath)
+        {
+            if (getenv("LT_NPCSMOKETRACE")) printf("[NPC-BREATH] Chin socket unavailable; retry\n");
+            m_BreathTimer.Start(2.0f);
+        }
+#endif
 	}
 }
 

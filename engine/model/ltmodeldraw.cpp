@@ -215,6 +215,54 @@ namespace
 
 namespace
 {
+    // One sampler for both the displayed main tracker and a transition
+    // snapshot. An interrupted cross-fade is sampled at its current weight,
+    // not restarted from the incoming animation's first frame.
+    bool MainLocal(const CLTABCModel& model, unsigned nAnim, unsigned k0,
+                   unsigned k1, float f, const BlendFrom* from, size_t n,
+                   TransitionPose::Local& out)
+    {
+        const auto& anims = model.GetAnims();
+        if (nAnim >= anims.size() || n >= anims[nAnim].m_Transforms.size()) return false;
+        const auto& keys = anims[nAnim].m_Transforms[n];
+        if (k0 >= keys.size()) return false;
+        for (int k = 0; k < 3; ++k) out.pos[k] = keys[k0].m_Pos[k];
+        for (int k = 0; k < 4; ++k) out.quat[k] = keys[k0].m_Quat[k];
+        if (f > 0.0f && k1 != k0 && k1 < keys.size())
+        {
+            float q[4];
+            QuatSlerp(q, out.quat, keys[k1].m_Quat, f);
+            for (int k = 0; k < 4; ++k) out.quat[k] = q[k];
+            for (int k = 0; k < 3; ++k) out.pos[k] += (keys[k1].m_Pos[k] - out.pos[k]) * f;
+        }
+        if (from && from->m_fWeight < 1.0f)
+        {
+            const float* p = nullptr;
+            const float* q = nullptr;
+            if (from->m_pSnapshot && from->m_pSnapshot->nodes.size() == model.GetNodes().size())
+            {
+                const auto& t = from->m_pSnapshot->nodes[n];
+                p = t.pos; q = t.quat;
+            }
+            else if (from->m_nAnim < anims.size() &&
+                     n < anims[from->m_nAnim].m_Transforms.size() &&
+                     from->m_nKey < anims[from->m_nAnim].m_Transforms[n].size())
+            {
+                const auto& t = anims[from->m_nAnim].m_Transforms[n][from->m_nKey];
+                p = t.m_Pos; q = t.m_Quat;
+            }
+            if (p && q)
+            {
+                const float w = std::max(0.0f, from->m_fWeight);
+                float blend[4];
+                QuatSlerp(blend, q, out.quat, w);
+                for (int k = 0; k < 4; ++k) out.quat[k] = blend[k];
+                for (int k = 0; k < 3; ++k) out.pos[k] = p[k] + (out.pos[k] - p[k]) * w;
+            }
+        }
+        return true;
+    }
+
     bool BuildPoseImpl(const CLTABCModel& model, unsigned int nAnim,
                        unsigned int nKeyframe, LTModelPose& out,
                        NodeHook pHook, void* pHookUser,
@@ -237,6 +285,31 @@ bool BuildPoseBetween(const CLTABCModel& model, unsigned int nAnim,
                       LTModelPose& out)
 {
     return BuildPoseImpl(model, nAnim, nKey0, out, 0, 0, 0, 0, nKey1, fFrac);
+}
+
+void BlendOriginOffset(const CLTABCModel& model, unsigned int nAnim,
+                       const BlendFrom* from, float* out3)
+{
+    for (int k = 0; k < 3; ++k) out3[k] = 0.0f;
+    model.GetOriginOffset(nAnim, out3);
+    if (!from || !from->m_pSnapshot || from->m_fWeight >= 1.0f) return;
+    const float w = std::max(0.0f, from->m_fWeight);
+    for (int k = 0; k < 3; ++k)
+        out3[k] = from->m_pSnapshot->origin[k] + (out3[k] - from->m_pSnapshot->origin[k]) * w;
+}
+
+bool CaptureTransitionPose(const CLTABCModel& model, unsigned int nAnim,
+                           unsigned int k0, unsigned int k1, float f,
+                           const BlendFrom* from, TransitionPose& out)
+{
+    if (model.GetNodes().empty()) return false;
+    TransitionPose pose;
+    pose.nodes.resize(model.GetNodes().size());
+    for (size_t n = 0; n < pose.nodes.size(); ++n)
+        if (!MainLocal(model, nAnim, k0, k1, f, from, n, pose.nodes[n])) return false;
+    BlendOriginOffset(model, nAnim, from, pose.origin);
+    out = std::move(pose);
+    return true;
 }
 
 bool BuildPoseSpan(const CLTABCModel& model, unsigned int nAnim,
@@ -319,37 +392,11 @@ bool BuildPoseImpl(const CLTABCModel& model, unsigned int nAnim,
     std::vector<float> locals((size_t)nodes.size() * 16);
     for (size_t n = 0; n < nodes.size(); ++n)
     {
-        if (nKeyframe >= a.m_Transforms[n].size()) return false;
-        const LTABCTransform& t = a.m_Transforms[n][nKeyframe];
-
-        float quat[4] = { t.m_Quat[0], t.m_Quat[1], t.m_Quat[2], t.m_Quat[3] };
-        float pos[3] = { t.m_Pos[0], t.m_Pos[1], t.m_Pos[2] };
-
-        // ⚠️ BETWEEN TWO KEYS (BuildPoseBetween, HANDOVER 5cg) -- the donor's
-        // tracker interpolates, slerp and lerp by the time between them.
-        // Skipped entirely at fraction 0, so every existing caller is exact.
-        if (fFrac > 0.0f && nKey1 != nKeyframe && nKey1 < a.m_Transforms[n].size())
-        {
-            const LTABCTransform& t1 = a.m_Transforms[n][nKey1];
-            float q[4];
-            QuatSlerp(q, quat, t1.m_Quat, fFrac);
-            for (int k = 0; k < 4; ++k) quat[k] = q[k];
-            for (int k = 0; k < 3; ++k) pos[k] += (t1.m_Pos[k] - pos[k]) * fFrac;
-        }
-
-        // ⚠️ THE CROSS-FADE INTO THIS ANIMATION (HANDOVER 5ek) -- the donor's
-        // InitTransform with m_Prev in another animation: slerp FROM the old
-        // animation's key TO this pose by the share of the blend done, before
-        // the extra trackers are laid on (the main tracker is tracker 0).
-        if (pFrom && pFrom->m_nKey < anims[pFrom->m_nAnim].m_Transforms[n].size())
-        {
-            const LTABCTransform& tf = anims[pFrom->m_nAnim].m_Transforms[n][pFrom->m_nKey];
-            const float w = pFrom->m_fWeight < 0.0f ? 0.0f : pFrom->m_fWeight;
-            float q[4];
-            QuatSlerp(q, tf.m_Quat, quat, w);
-            for (int k = 0; k < 4; ++k) quat[k] = q[k];
-            for (int k = 0; k < 3; ++k) pos[k] = tf.m_Pos[k] + (pos[k] - tf.m_Pos[k]) * w;
-        }
+        TransitionPose::Local main;
+        if (!MainLocal(model, nAnim, nKeyframe, nKey1, fFrac, pFrom, n, main))
+            return false;
+        float* quat = main.quat;
+        float* pos = main.pos;
 
         // The extra trackers, in the order they were added (see the header).
         for (unsigned int l = 0; l < nLayers; ++l)
@@ -763,6 +810,46 @@ bool CpuOnlyInstrument()
     return b;
 }
 
+bool AlphaFaceSortNeeded(const CLTABCModel& model,
+                         const LT3DTexture* pSkins, int nSkins, int nLod)
+{
+    static const bool enabled = []() {
+        const char* e = getenv("LT_MODELFACESORT");
+        return !(e && strcmp(e, "0") == 0) && !getenv("LT_LIGHTONLY");
+    }();
+    if (!enabled || !pSkins || nSkins <= 0 || nLod < 0) return false;
+
+    // Limit this to small transparent meshes such as bottles/glasses. Leave
+    // opaque characters, additive beams, multiply effects and mixed passes
+    // unchanged. A hard limit bounds CPU work on animated models on the Pi.
+    const size_t maxFaces = 1024;
+    size_t faces = 0;
+    for (const LTABCPiece& piece : model.GetPieces())
+    {
+        if ((size_t)nLod >= piece.m_Lods.size()) continue;
+        const size_t n = piece.m_Lods[nLod].m_Faces.size();
+        if (!n) continue;
+        if (piece.m_nTexture >= nSkins || n > maxFaces - faces) return false;
+        const LT3DTexture& t = pSkins[piece.m_nTexture];
+        if (!t.m_pRGBA || t.m_Width <= 0 || !t.m_bBlend || t.m_nBlendOp != 0)
+            return false;
+        faces += n;
+    }
+    return faces > 1;
+}
+
+// Draw the actual posed faces far to near. Perspective clip W is positive
+// view depth for both the software and GPU clip conventions in this engine.
+// Unlike distance from the origin or divided Z, W stays linear under projection.
+struct AlphaFace
+{
+    const LT3DTexture* tex;
+    LT3DVert v[3];
+    float pos[3][3];
+    double depth;
+    unsigned probe;
+};
+
 LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
                       const float* pMVP, const float* pNormalMatrix,
                       const LT3DTexture* pSkins, int nSkins,
@@ -788,6 +875,21 @@ LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
     st.m_nTriangles = st.m_nPixels = st.m_nCulled = 0;
 
     const std::vector<LTABCPiece>& pieces = model.GetPieces();
+    const bool sortAlpha = AlphaFaceSortNeeded(model, pSkins, nSkins, nLod);
+    std::vector<AlphaFace> alphaFaces;
+    if (sortAlpha)
+    {
+        size_t count = 0;
+        for (const LTABCPiece& piece : pieces)
+            if ((size_t)nLod < piece.m_Lods.size()) count += piece.m_Lods[nLod].m_Faces.size();
+        alphaFaces.reserve(count);
+        static const bool announced = []() {
+            printf("[MODEL] small translucent meshes: back-to-front face sorting enabled\n");
+            fflush(stdout);
+            return true;
+        }();
+        (void)announced;
+    }
 
     for (size_t p = 0; p < pieces.size(); ++p)
     {
@@ -1023,6 +1125,19 @@ LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
 
             if (!bOK) continue;
 
+            if (sortAlpha)
+            {
+                AlphaFace a;
+                a.tex = pTex;
+                std::memcpy(a.v, tri, sizeof tri);
+                std::memcpy(a.pos, mpos, sizeof mpos);
+                a.depth = ((double)tri[0].m_Clip[3] + tri[1].m_Clip[3] + tri[2].m_Clip[3]) / 3.0;
+                if (!std::isfinite(a.depth)) a.depth = 0.0;
+                a.probe = (unsigned)(((p & 0xFFFu) << 20) | ((f + 1) & 0xFFFFFu));
+                alphaFaces.push_back(a);
+                continue;
+            }
+
             // ⚠️ One decision path, two backends -- see ISink in the header.
             if (pSink)
             {
@@ -1080,6 +1195,24 @@ LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
                     }
                 }
             }
+        }
+    }
+
+    if (sortAlpha)
+    {
+        // Sort across pieces/skins, not just within a piece. Equal-depth
+        // faces retain the authored order. Opaque texels in a nearly opaque
+        // label can now cover the far side instead of being overwritten by it.
+        std::stable_sort(alphaFaces.begin(), alphaFaces.end(),
+                         [](const AlphaFace& a, const AlphaFace& b) { return a.depth > b.depth; });
+        for (const AlphaFace& a : alphaFaces)
+        {
+            ++st.m_nTriangles;
+            if (pSink) { pSink->Tri(a.tex, a.pos, a.v); continue; }
+            if (!LT3D::g_bProbeHold) LT3D::g_nProbeID = a.probe;
+            const int n = LT3D::DrawTriangle(*pTarget, a.tex, a.v[0], a.v[1], a.v[2], bCull);
+            st.m_nPixels += n;
+            if (!n) ++st.m_nCulled;
         }
     }
 

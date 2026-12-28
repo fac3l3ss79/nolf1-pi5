@@ -16,6 +16,10 @@
 #include "GameClientShell.h"
 #include "iltcustomdraw.h"
 #include "SoundMgr.h"
+#if defined(__linux__)
+#include <cstdlib>
+#include <cstdio>
+#endif
 
 static VarTrack	s_cvarTweak;
 
@@ -89,6 +93,20 @@ LTBOOL CSteamFX::Init(SFXCREATESTRUCT* psfxCreateStruct)
 LTBOOL CSteamFX::CreateObject(ILTClient *pClientDE)
 {
     if (!CSpecialFX::CreateObject(pClientDE)) return LTFALSE;
+#if defined(__linux__)
+    // Diagnostic only: a cinematic may use a keyframed Steam object rather
+    // than CharacterFX or WeaponFX. Identify that path without changing it.
+    if (getenv("LT_NPCSMOKETRACE"))
+    {
+        LTVector pos(0,0,0);
+        if (m_hServerObject) pClientDE->GetObjectPos(m_hServerObject, &pos);
+        const char* tex = m_cs.hstrParticle ? pClientDE->GetStringData(m_cs.hstrParticle) : 0;
+        printf("[SCRIPT-SMOKE] obj=%p tex=%s radius=%.2f velocity=%.2f interval=%.3f count=%u alpha=%.2f..%.2f pos=(%.1f %.1f %.1f)\n",
+               (void*)m_hServerObject, tex ? tex : "(default)", m_cs.fParticleRadius, m_cs.fVel,
+               m_cs.fCreateDelta, (unsigned)m_cs.nNumParticles, m_cs.fStartAlpha,
+               m_cs.fEndAlpha, pos.x,pos.y,pos.z);
+    }
+#endif
 
 	// Make sure the particles are moving...
 
@@ -192,6 +210,15 @@ LTBOOL CSteamFX::Update()
 			}
 		}
 
+#if defined(__linux__)
+        if (((dwUserFlags ^ m_dwLastUserFlags) & USRFLG_VISIBLE) && getenv("LT_NPCSMOKETRACE"))
+        {
+            LTVector pos(0,0,0);
+            g_pLTClient->GetObjectPos(m_hServerObject, &pos);
+            printf("[SCRIPT-SMOKE] obj=%p visible=%d pos=(%.1f %.1f %.1f)\n",
+                   (void*)m_hServerObject, !!(dwUserFlags & USRFLG_VISIBLE), pos.x,pos.y,pos.z);
+        }
+#endif
 		m_dwLastUserFlags = dwUserFlags;
 
 		// Make sure the sound is in the correct place (in case we are getting

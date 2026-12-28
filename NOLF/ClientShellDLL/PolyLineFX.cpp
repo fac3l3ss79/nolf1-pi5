@@ -18,6 +18,9 @@
 #include "DynamicLightFX.h"
 #include "GameButes.h"
 #include "VarTrack.h"
+#if defined(__linux__)
+#include "ltplayerflash.h"
+#endif
 
 VarTrack g_vtTestingTexture;
 VarTrack g_vtTextureAddr;
@@ -629,6 +632,118 @@ LTBOOL CPolyLineFX::Draw(ILTCustomDraw *pDraw)
 
 			MatVMul(&vPt1Trans, &mCam, &vPt1);
 			MatVMul(&vPt2Trans, &mCam, &vPt2);
+#if defined(__linux__)
+            if (m_cs.bCenteredRibbon)
+            {
+                float nx, ny;
+                LTPlayerFlashRibbonNormal(vPt1Trans.x, vPt1Trans.y, vPt1Trans.z,
+                                          vPt2Trans.x, vPt2Trans.y, vPt2Trans.z, nx, ny);
+                const LTVector side(nx, ny, 0.0f);
+                // Independent cross-section weights, symmetric about the
+                // actual ray axis. RGB is already premultiplied for ONE,ONE
+                // additive blending; both outer edges must be black.
+                const bool playerProfile = m_cs.bPlayerFlashProfile != LTFALSE;
+                const float guardOffsets[5] = {-1.0f,-0.5f,0.0f,0.5f,1.0f};
+                const float guardWeights[5] = {0.0f,0.25f,1.0f,0.25f,0.0f};
+                // Both player and world-space NPC flashlights use the same
+                // per-pixel gradient. Player-only perspective is independent.
+                // Keep the original strip paths as independent rollback options.
+                static const bool legacyGradient = getenv("LT_PLAYERFLASH_GRADIENT_LEGACY") != 0;
+                const bool analyticGradient = (playerProfile && !legacyGradient) ||
+                    m_cs.bNPCFlashGradient != LTFALSE;
+                const int columns = analyticGradient ? 2 : (playerProfile ? 13 : 5);
+                LTVertex rows[2][13];
+                const float endHalf = (*pNextVert)->fOffset;
+                const float startHalf = LTFlashTaperStartHalfWidth(
+                    (*pCurVert)->fOffset, endHalf, vPt1Trans.z, vPt2Trans.z);
+                static const bool traceTaper = getenv("LT_FLASHTRACE") != 0;
+                if (traceTaper)
+                {
+                    static unsigned traceFrame = 0;
+                    if ((traceFrame++ % 120) == 0)
+                    {
+                        const float nearWidth = 2.0f*startHalf, farWidth = 2.0f*endHalf;
+                        const float projectedRatio = vPt1Trans.z > 0.001f &&
+                            vPt2Trans.z > 0.001f && endHalf > 0.0f ?
+                            (startHalf/vPt1Trans.z)/(endHalf/vPt2Trans.z) : -1.0f;
+                        printf("[FLASH-TAPER] width=%.2f->%.2f depth=%.1f->%.1f screenStartEndRatio=%.3f\n",
+                               nearWidth, farWidth, vPt1Trans.z, vPt2Trans.z, projectedRatio);
+                    }
+                }
+                for (int j=0; j<2; ++j)
+                {
+                    const LTVector& pt = j ? vPt2Trans : vPt1Trans;
+                    const PolyVertStruct& cv = j ? **pNextVert : **pCurVert;
+                    static const float foreground = LTFlashProfileValue(
+                        getenv("LT_PLAYERFLASH_FOREGROUND"), 0.52f, 0.08f, 0.75f);
+                    const float nearHalf = playerProfile ?
+                        LTFlashProfileNearHalf((*pCurVert)->fOffset, endHalf,
+                                               vPt1Trans.z, foreground) : startHalf;
+                    const float halfWidth = j ? endHalf : nearHalf;
+                    if (playerProfile && j == 0 && getenv("LT_FLASHTRACE"))
+                    {
+                        static unsigned frames = 0;
+                        if ((frames++ % 120) == 0)
+                            printf("[FLASH-PROFILE] nearHalf=%.2f farHalf=%.2f depths=%.1f,%.1f\n",
+                                   nearHalf, endHalf, vPt1Trans.z, vPt2Trans.z);
+                    }
+                    // Light scattering is broad and subdued, not a bright stripe.
+                    // Preserve the established longitudinal fade and tint.
+                    static const float beamGain = LTFlashProfileValue(
+                        getenv("LT_PLAYERFLASH_BEAM_GAIN"), 0.75f, 0.0f, 1.0f);
+                    const float fade = playerProfile ? (j ? 0.16f : 0.82f)*beamGain
+                                                     : (j ? 0.32f : 0.38f);
+                    for (int k=0; k<columns; ++k)
+                    {
+                        // The analytic quad must use BOTH extremes (-1,+1),
+                        // including NPCs; never use the legacy guard's first
+                        // two samples (-1,-0.5) when there are only 2 columns.
+                        const float offset = (analyticGradient || playerProfile) ?
+                            (2.0f*k/(columns-1)-1.0f) : guardOffsets[k];
+                        // In the analytic path both edge vertices carry full
+                        // intensity. The shader feathers it after interpolation.
+                        const float weight = analyticGradient ? 1.0f :
+                            (playerProfile ? LTFlashProfileWeight(offset) : guardWeights[k]);
+                        LTVertex& v = rows[j][k];
+                        v.m_Vec = pt + side*(halfWidth*offset);
+                        MatVMul_InPlace(&mInvCam, &v.m_Vec);
+                        const float a = fade*weight;
+                        v.m_Color.Init((uint8)(cv.vCurInnerColor.x*a),
+                                       (uint8)(cv.vCurInnerColor.y*a),
+                                       (uint8)(cv.vCurInnerColor.z*a),
+                                       (uint8)(cv.fCurAlpha*a));
+                        if (analyticGradient)
+                        {
+                            v.m_TU = halfWidth;
+                            v.m_TV = halfWidth*offset;
+                        }
+                        else
+                        {
+                            v.m_TU = (float)j;
+                            v.m_TV = (offset+1.0f)*0.5f;
+                        }
+                    }
+                }
+                uint32 savedColorOp = m_cs.dwColorOp;
+                if (analyticGradient)
+                {
+                    pDraw->GetState(LTRSTATE_COLOROP, savedColorOp);
+                    pDraw->SetState(LTRSTATE_COLOROP, kLTFlashGradientColorOp);
+                }
+                for (int k=0; k<columns-1; ++k)
+                {
+                    LTVertex quad[4] = {rows[0][k],rows[0][k+1],rows[1][k+1],rows[1][k]};
+                    pDraw->DrawPrimitive(quad, 4, dwFlags);
+                }
+                if (analyticGradient)
+                    pDraw->SetState(LTRSTATE_COLOROP, savedColorOp);
+                m_bHasBeenDrawn = LTTRUE;
+                pCurVert = pNextVert;
+                pNextVert = pNextNextVert;
+                pNextNextVert = (*pLine)->list.GetItem(TLIT_NEXT);
+                continue;
+            }
+#endif
 
 			if (!m_cs.bLinesShareNormal)
 			{

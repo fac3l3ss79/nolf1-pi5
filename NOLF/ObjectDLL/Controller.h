@@ -81,6 +81,7 @@
 					FadeState()
 					{
                         m_hTarget = LTNULL;
+                        m_ObjectName[0] = 0;
 					}
 
 		ParamValue	m_StartVal;

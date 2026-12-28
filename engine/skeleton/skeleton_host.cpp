@@ -342,6 +342,14 @@ static void LTHost_FatalSignal(int sig)
 
 static LRESULT LTHost_DefaultWndProc(HWND, UINT, WPARAM, LPARAM) { return 0; }
 
+// A narrow read-through for NPC muzzle smoke: the server's model and
+// attachment transforms already describe what the renderer will draw.
+static int LTHost_WeaponFlash(void* hClient, float* pPos3, float* pQuat4)
+{
+    void* hServer = LTReplicate_ServerOf(hClient);
+    return hServer ? LTServerHost_GetWeaponFlash(hServer, pPos3, pQuat4) : 0;
+}
+
 static LTRESULT LTHost_GetEngineHook(char* pName, void** pData)
 {
     LTIMPL("ILTClient::GetEngineHook");
@@ -356,6 +364,12 @@ static LTRESULT LTHost_GetEngineHook(char* pName, void** pData)
         return text ? LT_OK : LT_ERROR;
     }
 
+    if (strcmp(pName, "nolf_weapon_flash_v1") == 0)
+    {
+        *pData = reinterpret_cast<void*>(&LTHost_WeaponFlash);
+        return LT_OK;
+    }
+
     if (strcasecmp(pName, "HWND") == 0)
     {
         *pData = (void*)(intptr_t)1;
@@ -368,6 +382,8 @@ static LTRESULT LTHost_GetEngineHook(char* pName, void** pData)
 // because the constructor wires it into a function-pointer member.
 static LTRESULT LTHost_ClientPlaySound(PlaySoundInfo* pInfo);
 static LTRESULT LTHost_SndInit(InitSoundInfo* pInfo);
+static LTRESULT LTHost_SndSetReverb(ReverbProperties* p);
+static LTRESULT LTHost_SndGetReverb(ReverbProperties* p);
 static void     LTHost_SndKill(HLTSOUND h);
 static void     LTHost_SndKillLoop(HLTSOUND h);
 static void     LTHost_SndPause();
@@ -661,6 +677,13 @@ static LTBOOL LTHost_ClientIntersectSegment(IntersectQuery* pQuery,
                hHit ? LTServerHost_ClassNameOf(hHit) : "world", hHit ? LTServerHost_ObjectNameOf(hHit) : "",
                sqrtf(hx*hx + hy*hy + hz*hz), hClientHit ? "as its mirror" : "as the world",
                pt[0], pt[1], pt[2]);
+        if (hClientHit)
+        {
+            unsigned int nType = 0;
+            LTScene_GetObjectType(hClientHit, &nType);
+            printf("  client type=%u flags=0x%08x user=0x%08x",
+                   nType, LTScene_GetObjectFlags(hClientHit), LTScene_GetObjectUserFlags(hClientHit));
+        }
         if (bBox) printf("  box (%.1f %.1f %.1f)..(%.1f %.1f %.1f)", bmn[0], bmn[1], bmn[2], bmx[0], bmx[1], bmx[2]);
         printf("\n");
         fflush(stdout);
@@ -1332,6 +1355,20 @@ static void LTHost_UpdateFog()
         }
     }
     pW->SetFog(w, sky);
+#if defined(__linux__)
+    auto envEnabled=[](const char* name,bool fallback)
+    {
+        const char* v=getenv(name); return v?strcmp(v,"0")!=0:fallback;
+    };
+    LTVerticalFog vf;
+    vf.enabled = w.m_bOn && F("VFog",0)!=0 && envEnabled("LT_VERTICALFOG",true);
+    vf.minY=F("VFogMinY",0); vf.maxY=F("VFogMaxY",1300);
+    vf.low=F("VFogMinYVal",0.5f); vf.high=F("VFogMaxYVal",0);
+    vf.densityDistance=F("VFogDensity",1800);
+    vf.maxOpacity=F("VFogMax",120)/255.0f;
+    pW->SetVerticalFog(vf);
+    pW->SetCloudMapEnabled(envEnabled("LT_CLOUDSHADOWS",F("CloudMapLight",1)!=0));
+#endif
 }
 
 class LTSkeletonClient : public LTStub_ILTClient
@@ -1342,6 +1379,28 @@ public:
     // "FogEnable 0" -- and "FarZ 0" -- into the client on EVERY level: no
     // level ever had its fog. In single player the server is in-process, so
     // the value is read where WorldProperties wrote it.
+    LTRESULT GetSConValueFloat(char* pName, float& value) override
+    {
+        LTIMPL("ILTClient::GetSConValueFloat");
+        float found=0.0f;
+        if (!pName || !LTServerHost_GameConVarFloat(pName, &found))
+            return LT_NOTFOUND; // preserve the caller's fallback
+        value=found;
+        return LT_OK;
+    }
+    LTRESULT GetSConValueString(char* pName, char* buffer, uint32 length) override
+    {
+        LTIMPL("ILTClient::GetSConValueString");
+        if (!buffer || !length) return LT_INVALIDPARAMS;
+        buffer[0]='\0';
+        const char* found=LTServerHost_GameConVarString(pName);
+        if (!found) return LT_NOTFOUND;
+        const size_t n=strlen(found);
+        const size_t copied=n<length-1?n:length-1;
+        memcpy(buffer,found,copied);
+        buffer[copied]='\0';
+        return copied==n?LT_OK:LT_OVERFLOW;
+    }
     float GetServerConVarValueFloat(char* pName) override
     {
         LTIMPL("ILTClient::GetServerConVarValueFloat");
@@ -1462,6 +1521,8 @@ public:
         // cinematic stops a line it is skipping; GetSoundDuration is how the
         // dialogue window decides how long to leave a subtitle up.
         InitSound        = LTHost_SndInit;
+        SetReverbProperties = LTHost_SndSetReverb;
+        GetReverbProperties = LTHost_SndGetReverb;
         KillSound        = LTHost_SndKill;
         KillSoundLoop    = LTHost_SndKillLoop;
         PauseSounds      = LTHost_SndPause;
@@ -1749,6 +1810,15 @@ public:
         return LT_OK;
     }
 
+    void GetRotationVectorsFromMatrix(LTMatrix* mat, LTVector* up,
+                                      LTVector* right, LTVector* forward) override
+    {
+        LTIMPL("ILTCSBase::GetRotationVectorsFromMatrix");
+        if (!mat) return;
+        if (up) up->Init(mat->m[0][1], mat->m[1][1], mat->m[2][1]);
+        if (right) right->Init(mat->m[0][0], mat->m[1][0], mat->m[2][0]);
+        if (forward) forward->Init(mat->m[0][2], mat->m[1][2], mat->m[2][2]);
+    }
     void RotateAroundAxis(LTRotation* pRotation, LTVector* pAxis, float amount) override
     {
         LTIMPL("ILTCSBase::RotateAroundAxis");
@@ -2684,6 +2754,17 @@ static LTRESULT LTHost_SndInit(InitSoundInfo* pInfo)
 {
     if (!g_pHostSound) return LT_ERROR;
     return g_pHostSound->InitSound(pInfo);
+}
+
+// The NOLF1 game calls legacy ILTClient function pointers, not the modern
+// sound-manager subinterface. Wire both paths to the same room state.
+static LTRESULT LTHost_SndSetReverb(ReverbProperties* p)
+{
+    return g_pHostSound?g_pHostSound->SetReverbProperties(p):LT_ERROR;
+}
+static LTRESULT LTHost_SndGetReverb(ReverbProperties* p)
+{
+    return g_pHostSound?g_pHostSound->GetReverbProperties(p):LT_ERROR;
 }
 
 static void LTHost_SndKill(HLTSOUND h)
@@ -3821,6 +3902,7 @@ extern "C" int NOLF1_Main(int argc, char** argv)
             LTReplicate_SetPlayerHook(&LTHost_ReplicatePlayerAlias);
             LTWorldScene_SetLiveQuery(&LTServerHost_WorldObjectLive);
             LTWorldScene_SetLivePoseQuery(&LTServerHost_WorldObjectPose);
+            LTWorldScene_SetLiveSpriteQuery(&LTServerHost_WorldObjectSprite);
             LTWorldScene_SetLiveAnimQuery(&LTServerHost_WorldObjectAnim);
             LTServerHost_SetSoundQueries(&LTHost_SrvSndDone,
                                          &LTHost_SrvSndDuration,

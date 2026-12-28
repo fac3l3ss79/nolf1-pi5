@@ -46,6 +46,26 @@ static void Fill(PlaySoundInfo& si, const char* pName, uint32 dwFlags)
 
 int main(int argc, char** argv)
 {
+    if(argc==2 && !strcmp(argv[1],"--room-only")){
+        CLTSoundMgr sm;
+        InitSoundInfo init;init.Init();
+        check(sm.InitSound(&init)==LT_OK,"sound manager initializes");
+        const bool env=sm.GetMixer().EnvironmentEnabled();
+        check(bool(init.m_dwResults&INITSOUNDINFORESULTS_REVERB)==env,"reverb capability matches DSP");
+        ReverbProperties rp{};rp.m_dwParams=REVERBPARAM_ALL;
+        rp.m_fVolume=0.4f;rp.m_fDecayTime=2;rp.m_fReflectTime=0.1f;rp.m_fDamping=1.5f;
+        rp.m_dwAcoustics=REVERB_ACOUSTICS_STONEROOM;
+        check(sm.SetReverbProperties(&rp)==(env?LT_OK:LT_UNSUPPORTED),"room settings accepted only when supported");
+        if(env){
+            ReverbProperties volume;volume.m_dwParams=REVERBPARAM_VOLUME;volume.m_fVolume=0.2f;
+            check(sm.SetReverbProperties(&volume)==LT_OK,"partial room update");
+            check(sm.GetReverbProperties(&rp)==LT_OK&&rp.m_fVolume==0.2f&&rp.m_fDecayTime==2,
+                  "partial update preserves other room fields");
+        }
+        check(sm.SetSoundOcclusion(0,1.0f)==(env?LT_INVALIDPARAMS:LT_UNSUPPORTED),"reject invalid voice");
+        printf("\n=== %d passed, %d failed ===\n",g_nPass,g_nFail);
+        return g_nFail?1:0;
+    }
     std::vector<const char*> dirs;
     for (int i = 1; i < argc; ++i) dirs.push_back(argv[i]);
     if (dirs.empty()) { fprintf(stderr, "usage: enginetest_soundmgr <dirs...>\n"); return 2; }
@@ -182,13 +202,7 @@ int main(int argc, char** argv)
         check(sm.PlaySound(&si, h) == LT_MISSINGFILE,
               "a missing sound is LT_MISSINGFILE, not a silent success");
 
-        // ⚠️ Declined, not faked -- see ltsoundmgr.cpp. A convincing LT_OK from
-        // a filter that did nothing would leave the game believing rooms sound
-        // different when they do not.
-        ReverbProperties rp; memset(&rp, 0, sizeof(rp));
-        check(sm.SetReverbProperties(&rp) == LT_UNSUPPORTED,
-              "reverb reports LT_UNSUPPORTED rather than a convincing LT_OK");
-        check(sm.SetSoundOcclusion(h, 1.0f) == LT_UNSUPPORTED, "so does occlusion");
+        check(sm.SetSoundOcclusion(h,1.0f)==(sm.GetMixer().EnvironmentEnabled()?LT_INVALIDPARAMS:LT_UNSUPPORTED),"reject invalid voice");
         check(sm.SetSoundFilter(h, "flange") == LT_UNSUPPORTED, "so do the EAX filters");
 
         Sound3DProvider* pList = (Sound3DProvider*)1;

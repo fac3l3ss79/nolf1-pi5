@@ -55,6 +55,8 @@
 #ifndef __LT_3D_H__
 #define __LT_3D_H__
 
+#include "ltflashfootprint.h"
+
 // A render target: colour, depth, and dimensions. Does not own the memory.
 //
 // ⚠️ m_pDepth may be null, which disables depth testing AND depth writes. That
@@ -292,8 +294,10 @@ struct LT3DDynLights
     float m_Eye[3] = { 0, 0, 0 };   // the eye, in this space: the back-facing test
     float m_Pos[kMax][3];
     float m_InvR2[kMax];            // 1 / radius^2
+    bool  m_bSoftFalloff[kMax] = {}; // square the radial attenuation for flagged lights
     float m_Col[kMax][3];           // 0..1
     int   m_bBackCull[kMax];        // FLAG_DONTLIGHTBACKFACING
+    LTFlashFootprint m_Flash[kMax];  // disabled by default (ordinary point lights)
 };
 
 // A vertex position no light reaches -- LT3DVert::m_P's default and what a
@@ -321,6 +325,9 @@ struct LT3DVert
     // ⚠️ A memset vertex has (0,0) -- a lightmap texel, not "none": the
     // in-game menu's items were tinted by the atlas's corner until set.
     float m_LU = -1.0f, m_LV = -1.0f;
+#if defined(__linux__)
+    float m_Cloud = 0.0f; // static sky-exposed, non-fullbright world polygon
+#endif
 };
 
 // A texture to sample. Nearest-neighbour, wrapping.

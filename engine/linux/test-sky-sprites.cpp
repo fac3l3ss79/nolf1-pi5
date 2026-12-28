@@ -103,6 +103,42 @@ struct SmokeBehindGlass: ILTWorldDynamicObjects
         return true;
     }
 };
+struct InterleavedEmitters: ILTWorldDynamicObjects
+{
+    mutable LTDynamicParticle scratch[2];
+    bool withSprite=false, noZ=false;
+    unsigned SpriteCount() const override { return withSprite?1:0; }
+    bool GetSprite(unsigned i,LTDynamicSprite& sp) const override
+    {
+        if(i||!withSprite)return false;
+        sp.m_Pos[0]=1000;sp.m_Pos[1]=0;sp.m_Pos[2]=30;
+        sp.m_Draw.m_sSprite="layer_b.spr";sp.m_Draw.m_bNoFog=true;
+        sp.m_Draw.m_fScaleX=sp.m_Draw.m_fScaleY=2;sp.m_bNoZ=noZ;
+        return true;
+    }
+    unsigned Count() const override { return 0; }
+    bool Get(unsigned,LTDynamicModel&) const override {return false;}
+    unsigned ParticleSystemCount() const override { return 2; }
+    bool GetParticleSystem(unsigned i,LTDynamicParticles& ps) const override
+    {
+        if(i>1)return false;
+        ps.m_Colour[0]=ps.m_Colour[1]=ps.m_Colour[2]=1;
+        ps.m_pParts=scratch;ps.m_bNoFog=true;
+        if(i==0)
+        {
+            ps.m_sTexture="layer_a.dtx";ps.m_nParts=2;
+            scratch[0]={{1000,0,90},20,{255,255,255},1};
+            scratch[1]={{1000,0,20},12,{255,255,255},0.5f};
+        }
+        else
+        {
+            ps.m_sTexture="layer_b.dtx";ps.m_nParts=1;
+            scratch[0]={{1000,0,60},20,{255,255,255},1};
+            scratch[1]={}; // prove earlier emitter did not borrow this memory
+        }
+        return true;
+    }
+};
 static void checkRGB(const Bytes& pixels,int w,int h,int r,int g,int b)
 {
     const auto* p=&pixels[(h/2*w+w/2)*4];
@@ -181,6 +217,29 @@ int main(int argc,char** argv){
     SmokeBehindGlass smoke;
     scene.Render(pixels.data(),depth.data(),w,h,eye,at,1.1f,nullptr,&smoke);checkRGB(pixels,w,h,127,128,0);
     assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&smoke));checkRGB(pixels,w,h,127,128,0);
+    // From far to near: opaque-red particle, 50% green particle, 50%
+    // green glass, 50% red particle. Whole-system ordering gives 127/128
+    // because both red particles land behind the glass. The scratch array
+    // above also catches dangling pointers from GetParticleSystem.
+    InterleavedEmitters overlap;
+    setenv("LT_PARTICLE_SORT","1",1);unsetenv("LT_LEGACY_ALPHA_ORDER");
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&overlap));
+    checkRGB(pixels,w,h,159,96,0);
+    setenv("LT_PARTICLE_SORT","0",1);
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&overlap));
+    checkRGB(pixels,w,h,127,128,0);
+    unsetenv("LT_PARTICLE_SORT");
+    overlap.withSprite=true;
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&overlap));
+    checkRGB(pixels,w,h,143,112,0);
+    setenv("LT_PARTICLE_SORT_SPRITES","0",1);
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&overlap));
+    checkRGB(pixels,w,h,79,176,0);
+    unsetenv("LT_PARTICLE_SORT_SPRITES");
+    overlap.noZ=true;
+    assert(scene.RenderMetalOffscreen(pixels.data(),w,h,eye,at,1.1f,nullptr,&overlap));
+    checkRGB(pixels,w,h,79,176,0);
+    puts("PASS: cross-emitter individual depth sorting, glass, sprites, NOZ, and scratch lifetime");
     // The lobby compatibility rule must be limited to the two signs.
     // Exercise both the cached opaque world and blended polygon passes.
     Bytes lobbyDat;u32(lobbyDat,66);u32(lobbyDat,48);u32(lobbyDat,0);

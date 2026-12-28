@@ -501,15 +501,6 @@ public:
 class LTStub_ILTTransform : public ILTTransform
 {
 public:
-    LTRESULT Get(LTransform &transform, LTVector &pos, LTRotation &rot) override { LTSTUB("ILTTransform::Get"); return LT_ERROR; }
-    LTRESULT Set(LTransform &transform, LTVector &pos, LTRotation &rot) override { LTSTUB("ILTTransform::Set"); return LT_ERROR; }
-    LTRESULT GetPos(LTransform &transform, LTVector &pos) override { LTSTUB("ILTTransform::GetPos"); return LT_ERROR; }
-    LTRESULT GetRot(LTransform &transform, LTRotation &rot) override { LTSTUB("ILTTransform::GetRot"); return LT_ERROR; }
-    LTRESULT ToMatrix(LTransform &transform, LTMatrix &mat) override { LTSTUB("ILTTransform::ToMatrix"); return LT_ERROR; }
-    LTRESULT FromMatrix(LTransform &transform, LTMatrix &mat) override { LTSTUB("ILTTransform::FromMatrix"); return LT_ERROR; }
-    LTRESULT Inverse(LTransform &inverse, LTransform &transform) override { LTSTUB("ILTTransform::Inverse"); return LT_ERROR; }
-    LTRESULT Multiply(LTransform &out, LTransform &t1, LTransform &t2) override { LTSTUB("ILTTransform::Multiply"); return LT_ERROR; }
-    LTRESULT Difference(LTransform &diff, LTransform &t1, LTransform &t2) override { LTSTUB("ILTTransform::Difference"); return LT_ERROR; }
 };
 
 // LTStub_ILTMath -- from iltmath.h

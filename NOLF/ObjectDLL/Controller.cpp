@@ -16,6 +16,14 @@
 #include "CommonUtilities.h"
 #include "ServerUtilities.h"
 #include "ObjectMsgs.h"
+#include <stdlib.h>
+
+// Opt-in diagnostics for scripted colour/alpha changes.
+static bool ControllerFadeTrace()
+{
+    static const bool enabled = getenv("LT_CONTROLLERTRACE") != 0;
+    return enabled;
+}
 
 
 BEGIN_CLASS(Controller)
@@ -154,7 +162,11 @@ void Controller::FirstUpdate()
 	{
 		ObjArray <HOBJECT, MAX_OBJECT_ARRAY_SIZE> objArray;
 
+        if (!m_Fades[i].m_ObjectName[0]) continue;
         g_pLTServer->FindNamedObjects(m_Fades[i].m_ObjectName, objArray);
+        if (ControllerFadeTrace())
+            g_pLTServer->CPrint("[CONTROLLER] target %s: %u matches",
+                m_Fades[i].m_ObjectName, (unsigned)objArray.NumObjects());
 
 		if (objArray.NumObjects())
 		{
@@ -177,17 +189,25 @@ void Controller::Update()
 	{
 		FirstUpdate();
         m_bFirstUpdate = LTFALSE;
+        // A trigger may arrive before the first scheduled update. Its
+        // starting values must be sampled after its targets become available.
+        if (m_State == CState_Fade)
+            for (i = 0; i < MAX_CONTROLLER_TARGETS; ++i)
+                SetupCurrentValue(&m_Fades[i]);
 	}
 
 	if(m_State == CState_Fade)
 	{
-		// Find out if we're even interpolating.
+        // The frame after the deadline must still WRITE the destination.
+        // Otherwise short fades stop below full brightness; a zero-duration
+        // fade can be skipped entirely (or divide by zero).
         curTime = g_pLTServer->GetTime();
-		if(curTime > (m_fStartTime + m_fDuration))
-			return;
-
-		t = (curTime - m_fStartTime) / m_fDuration;
-		t = GetWaveFn(m_WaveType)(t); // Apply wave function.
+        const float elapsed = curTime - m_fStartTime;
+        const bool finished = m_fDuration <= 0.0f || elapsed >= m_fDuration;
+        if (finished)
+            t = 1.0f;
+        else
+            t = GetWaveFn(m_WaveType)(LTCLAMP(elapsed / m_fDuration, 0.0f, 1.0f));
 
 		for(i=0; i < MAX_CONTROLLER_TARGETS; i++)
 		{
@@ -197,9 +217,22 @@ void Controller::Update()
 				continue;
 
 			InterpolateValue(pState, t);
+            if (finished && ControllerFadeTrace())
+            {
+                float r, g, b, a;
+                g_pLTServer->GetObjectColor(pState->m_hTarget, &r, &g, &b, &a);
+                g_pLTServer->CPrint("[CONTROLLER] %s -> %s fade complete: RGB=(%.0f %.0f %.0f) alpha=%.3f",
+                    g_pLTServer->GetObjectName(m_hObject), g_pLTServer->GetObjectName(pState->m_hTarget), r*255.0f, g*255.0f, b*255.0f, a);
+            }
 		}
 
-        SetNextUpdate(0.001f);
+        if (finished)
+        {
+            m_State = CState_Off;
+            SetNextUpdate(0.0f);
+        }
+        else
+            SetNextUpdate(0.001f);
 	}
 	else if(m_State == CState_Flicker)
 	{
@@ -411,6 +444,8 @@ void Controller::HandleFadeCommand(const char *szMsg, ConParse *pParse)
 	}
 
 	m_State = CState_Fade;
+    if (ControllerFadeTrace())
+        g_pLTServer->CPrint("[CONTROLLER] %s: %s", g_pLTServer->GetObjectName(m_hObject), szMsg);
     SetNextUpdate(0.001f);
 }
 

@@ -27,6 +27,7 @@
 #include "ltmetal.h"
 #if defined(__linux__)
 #include "../linux/ltgles.h"
+#include "ltworldcollide.h"
 #endif
 #include "ltabc.h"
 
@@ -38,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -54,6 +56,37 @@
 
 namespace
 {
+    // Change the GLES tint only around one brush's actual submission.
+    // White is the default and is restored before unrelated draws (including
+    // particles, the HUD and recursively rendered reflection scenes).
+    struct BrushTint
+    {
+        float rgb[3] = {1,1,1};
+        bool active = false;
+        bool glow = false;
+        BrushTint(const ILTWorldModelXform* xf, const LTWorldModelHeader& M)
+        {
+#if defined(__linux__)
+            active = xf && xf->GetModelRGB(M.m_sName, rgb);
+            float a = 1.0f;
+            glow = active && xf->GetModelAlpha(M.m_sName,&a) && a>=0.95f && a<1.0f;
+#else
+            (void)xf; (void)M;
+#endif
+        }
+        void Apply() const
+        {
+#if defined(__linux__)
+            if (active) LTGLES_SetBrushRGB(rgb,glow);
+#endif
+        }
+        ~BrushTint()
+        {
+#if defined(__linux__)
+            if (active) LTGLES_SetBrushRGB(nullptr);
+#endif
+        }
+    };
     // ⚠️ TWO CONVENTIONS DIFFER BETWEEN THIS ENGINE AND METAL, and both are
     // corrected HERE -- at the one place a GPU sees the matrix -- rather than
     // in LT3D::Perspective, which the software path shares and must not change.
@@ -121,6 +154,9 @@ namespace
         // The lightmap (5fc): the atlas coordinates, or none.
         o.m_LM[0] = v.m_LU < 0.0f ? -1.0f : v.m_LU;
         o.m_LM[1] = v.m_LU < 0.0f ? -1.0f : v.m_LV;
+#if defined(__linux__)
+        o.m_Cloud = v.m_Cloud;
+#endif
         // ⚠️ NO DYNAMIC LIGHT HERE (5ey) -- a fullbright polygon, or anything
         // but a world polygon -- goes out NEGATED; vs_world takes abs() and
         // flags the pixel. The vertex keeps its layout. The light reads the
@@ -231,6 +267,9 @@ namespace
                     memcpy(e.m_UV,  b.m_UV,  sizeof e.m_UV);
                     memcpy(e.m_RGB, b.m_RGB, sizeof e.m_RGB);
                     memcpy(e.m_LM,  b.m_LM,  sizeof e.m_LM);
+#if defined(__linux__)
+                    e.m_Cloud=b.m_Cloud;
+#endif
                     e.m_UV2[0] = pV[i].m_U2; e.m_UV2[1] = pV[i].m_V2;
                     r.push_back(e);
                 }
@@ -283,10 +322,11 @@ namespace
             {
                 if (it->second.empty()) continue;
                 const LT3DTexture* pTex = it->first;
-                std::map<const LT3DTexture*, unsigned int>::const_iterator hb = handles.find(pTex);
-                std::map<const LT3DTexture*, unsigned int>::const_iterator he = handles.find(pTex->m_pEnvMap);
-                if (hb != handles.end() && hb->second != 0)
-                    LTMetal_DrawEnvTris(m_pMVP, hb->second, he != handles.end() ? he->second : 0u,
+                // Like ordinary runs, guarantee both images are resident.
+                const unsigned int hb = EnsureGPUTexture(handles,pTex);
+                const unsigned int he = EnsureGPUTexture(handles,pTex->m_pEnvMap);
+                if (hb)
+                    LTMetal_DrawEnvTris(m_pMVP, hb, he,
                                         &it->second[0], (int)it->second.size(),
                                         pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha);
                 it->second.clear();
@@ -296,10 +336,10 @@ namespace
             {
                 if (it->second.empty()) continue;
                 const LT3DTexture* pTex = it->first;
-                std::map<const LT3DTexture*, unsigned int>::const_iterator hb = handles.find(pTex);
-                std::map<const LT3DTexture*, unsigned int>::const_iterator he = handles.find(m_pChromeEnv);
-                if (hb != handles.end() && hb->second != 0)
-                    LTMetal_DrawEnvTris(m_pMVP, hb->second, he != handles.end() ? he->second : 0u,
+                const unsigned int hb = EnsureGPUTexture(handles,pTex);
+                const unsigned int he = EnsureGPUTexture(handles,m_pChromeEnv);
+                if (hb)
+                    LTMetal_DrawEnvTris(m_pMVP, hb, he,
                                         &it->second[0], (int)it->second.size(),
                                         pTex->m_bAlphaTest, pTex->m_fAlphaRef, pTex->m_bEnvBaseAlpha, true);
                 it->second.clear();
@@ -590,6 +630,15 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         const bool b = !(p && p[0] == '0');
         if (!b) { printf("[LT3D] LT_WORLDSTATIC=0 -- world triangles rebuilt on the CPU every frame\n"); fflush(stdout); }
         return b; }();
+#if defined(__linux__)
+    const bool cloudMask = m_bCloudMapEnabled && m_pSkyPanTexture &&
+                           LTWorldCollide_Ready();
+    if (cloudMask!=m_bCloudMask)
+    {
+        m_bCloudMask=cloudMask; m_CloudReceivers.clear(); m_Static.m_bValid=false;
+        if (getenv("LT_ATMOSTRACE")) printf("[ATMOS] static cloud receiver mask %s\n",cloudMask?"enabled":"off");
+    }
+#endif
     if (s_bStatic && !m_Static.m_bValid)
     {
         if (m_Static.m_nBuffer) LTMetal_FreeBuffer(m_Static.m_nBuffer);
@@ -699,6 +748,9 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 m_bReflecting = true;
                 m_nReflSlot = s;
                 LTWorldSetPortalPass(true);
+#if defined(__linux__)
+                LTGLES_SetReflectionBounds(m_Mirrors[m_ActiveMirror[s]].m_ScreenRect);
+#endif
                 if (!RenderMetalInto(bOffscreen, 0, nWidth, nHeight, e2, a2, fFovY, pXform, pDyn))
                     m_Mirrors[m_ActiveMirror[s]].m_nSlot = -1;     // no picture: draw it plain
                 LTWorldSetPortalPass(false);
@@ -740,6 +792,9 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     }
 
     // ---- pass 1: the sky, from its own centre -------------------------- //
+#if defined(__linux__)
+    LTGLES_SetAtmosphere({},0,nullptr,0,nullptr,0);
+#endif
     // Every sky object, one over the other, from SkyView's camera -- the
     // software path's rule (5fd).
     if (!m_SkySlots.empty() && LTSkyEnabled())
@@ -788,7 +843,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         for (size_t d = 0; d < draws.size(); ++d)
         {
             const SkyDraw& D = draws[d];
-            LTMetal_SetFog(bSkyFog && !D.m_bNoFog, m_FogSky.m_fNear, m_FogSky.m_fFar, m_FogSky.m_RGB);
+            const LTFogState drawFog=SkyFogForDraw(D, c, bSkyFog);
+            LTMetal_SetFog(drawFog.m_bOn, drawFog.m_fNear, drawFog.m_fFar, drawFog.m_RGB);
             const int nBefore = st.m_nWorldTris;
             float LM[16];
             const float* pM = SMVP;
@@ -805,8 +861,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             }
             batch.Flush(m_MetalTex);
             if (bTraceSky && D.m_pModel)
-                printf("[SKY] draw %s tris=%d fog=%d moved=%d\n", D.m_pModel->m_sName.c_str(),
-                    st.m_nWorldTris-nBefore,bSkyFog && !D.m_bNoFog,D.m_bHasLocal);
+                printf("[SKY] draw %s tris=%d fog=%d moved=%d range=%.1f..%.1f\n", D.m_pModel->m_sName.c_str(),
+                    st.m_nWorldTris-nBefore,drawFog.m_bOn,D.m_bHasLocal,drawFog.m_fNear,drawFog.m_fFar);
             batch.SetOrdered(false);
             if (D.m_bLast) LTMetal_ClearDepth();
         }
@@ -850,6 +906,31 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         camU[2] = camR[0]*camF[1] - camR[1]*camF[0];
     }
     { float t[16]; ToMetalClip(MVP, t); memcpy(MVP, t, sizeof(MVP)); }
+#if defined(__linux__)
+    {
+        unsigned cloud=0;
+        float pan[4]={};
+        if (m_bCloudMask && m_pSkyPanTexture)
+        {
+            cloud=EnsureGPUTexture(m_MetalTex,m_pSkyPanTexture);
+            const float w=m_pSkyPanTexture->m_Width,h=m_pSkyPanTexture->m_Height;
+            if(w>0 && h>0)
+            {
+                pan[0]=fmodf(m_SkyPan[0]/w,1); pan[1]=fmodf(m_SkyPan[1]/h,1);
+                pan[2]=1/(w*m_SkyPan[2]); pan[3]=1/(h*m_SkyPan[3]);
+            } else cloud=0;
+        }
+        float strength=0.35f;
+        if(const char* x=getenv("LT_CLOUD_STRENGTH")) strength=(float)atof(x);
+        LTGLES_SetAtmosphere(m_VerticalFog,pEye3[1],MVP,cloud,pan,strength);
+        if(getenv("LT_ATMOSTRACE") && !m_bReflecting)
+        {
+            static unsigned n=0;
+            if(n++%120==0)printf("[ATMOS] vertical=%d cloud=%u strength=%.2f uv=(%.3f %.3f)\n",
+               m_VerticalFog.enabled,cloud,strength,pan[0],pan[1]);
+        }
+    }
+#endif
 
     // Model chrome for this camera (5en), as the software pass: opaque models
     // only, and through the CPU path -- vs_skin has no chrome term.
@@ -990,6 +1071,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             const LTWorldModelHeader& M = mdl[i];
             const bool  bMain = LTIsMainWorldBSP(M);
             const bool twoSided = nWorldCull && IsTwoSidedBrush(M);
+            BrushTint tint(pXform, M);
             const float* pVP  = bMain ? MVP : MVPBias;
             float Local[16], ModelMVP[16];
             if (pXform && pXform->GetModelTransform(M.m_sName, Local))
@@ -997,6 +1079,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 // A moving model is seen or not by its box where it is now.
                 if (!ModelVisibleNow(M)) continue;
                 flushPending();
+                tint.Apply();
                 pt.Moved(1);
                 LT3D::Multiply(pVP, Local, ModelMVP);
                 LTMetal_SetDynLights(DynLightsIn(Local, pEye3, dlModel) ? &dlModel : 0);
@@ -1006,15 +1089,16 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 if (twoSided) LTMetal_SetWorldCull(nWorldCull);
                 LTMetal_SetDynLights(bDynWorld ? &dlWorld : 0);
             }
-            else if (!bMain)
+            else if (!bMain || tint.active)
             {
                 flushPending();
+                tint.Apply();
                 if (twoSided) LTMetal_SetWorldCull(0);
                 for (size_t r = 0; r < sm.m_Runs.size(); ++r)
                 {
                     const StaticRun& R = sm.m_Runs[r];
-                    if (bIdx) drawRun(MVPBias, R.m_pTex, R.m_nIdxFirst, R.m_nIdxCount, true);
-                    else      drawRun(MVPBias, R.m_pTex, R.m_nFirst, R.m_nCount, false);
+                    if (bIdx) drawRun(pVP, R.m_pTex, R.m_nIdxFirst, R.m_nIdxCount, true);
+                    else      drawRun(pVP, R.m_pTex, R.m_nFirst, R.m_nCount, false);
                 }
                 if (twoSided) LTMetal_SetWorldCull(nWorldCull);
             }
@@ -1062,6 +1146,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 LTMetal_SetDynLights(DynLightsIn(Local, pEye3, dlModel) ? &dlModel : 0);
             }
             batch.SetMVP(pM);
+            BrushTint tint(pXform, M);
+            tint.Apply();
             DrawModel(dummy, pM, M, tex, st, &sm.m_EnvPolys, &batch, kPassOpaque);
             batch.Flush(m_MetalTex);
             if (bMoved) LTMetal_SetDynLights(bDynWorld ? &dlWorld : 0);
@@ -1090,6 +1176,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         // ⚠️ Everything except the main BSP takes the nudged matrix. The test
         // is the same flag the software pass reads, from the same header.
         const bool  bMain = LTIsMainWorldBSP(M);
+        BrushTint tint(pXform, M);
         const float* pVP  = bMain ? MVP : MVPBias;
 
         float Local[16], ModelMVP[16];
@@ -1100,6 +1187,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             // ⚠️ A moving brush needs its OWN matrix, so its run is flushed
             // before and after rather than merged with the static geometry.
             batch.Flush(m_MetalTex);
+            tint.Apply();
             LT3D::Multiply(pVP, Local, ModelMVP);
             batch.SetMVP(ModelMVP);
             LTMetal_SetDynLights(DynLightsIn(Local, pEye3, dlModel) ? &dlModel : 0);
@@ -1112,11 +1200,12 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         {
             // ⚠️ The batcher groups by texture, so a run must not mix matrices:
             // flush when this model's matrix differs from the one in flight.
-            if (!bMain)
+            if (!bMain || tint.active)
             {
                 batch.Flush(m_MetalTex);
-                batch.SetMVP(MVPBias);
-                DrawModel(dummy, MVPBias, M, tex, st, 0, &batch);
+                tint.Apply();
+                batch.SetMVP(pVP);
+                DrawModel(dummy, pVP, M, tex, st, 0, &batch);
                 batch.Flush(m_MetalTex);
                 batch.SetMVP(MVP);
             }
@@ -1214,6 +1303,11 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                        const LTModelDraw::LTModelLighting* pLight, int nMirrorModel) -> bool
     {
         if (!s_bGpuSkin || !LTMetal_SkinningAvailable() || LTModelDraw::CpuOnlyInstrument())
+            return false;
+        // GPU mesh indices are cached in file order. Use the already posed
+        // CPU triangle path for small source-over meshes only; all ordinary
+        // opaque models and additive effects keep their original GPU path.
+        if (LTModelDraw::AlphaFaceSortNeeded(pM->m_Model, pM->m_Skins, pM->m_nSkins, 0))
             return false;
         if (pM->m_nGpuMesh == ~0u) return false;
 
@@ -1386,12 +1480,19 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
                 {
                     if (!bTranslucentPass) continue;
                     float spos[3];
-                    if (!obj[i].GetPos(spos)) continue;
+                    if (!LTWorldScene_LivePose(i, spos, sd.m_Quat) &&
+                        !obj[i].GetPos(spos)) continue;
                     if (!SphereVisibleNow(spos, 512.0f)) continue;      // 5ea
                     batch.SetMVP(MVP);
+                    // Fog is a draw state, not a texture property. Flush each
+                    // sprite before restoring the world's fog for later draws.
+                    if (sd.m_bNoFog) LTMetal_SetFog(false, 0, 1, nullptr);
                     DrawSpriteQuad(dummy, MVP, sd, spos, camR, camU, camF,
                                    pEye3, st, &batch);
                     batch.Flush(m_MetalTex);
+                    if (sd.m_bNoFog)
+                        LTMetal_SetFog(m_FogWorld.m_bOn, m_FogWorld.m_fNear,
+                                      m_FogWorld.m_fFar, m_FogWorld.m_RGB);
                     ++st.m_nObjects;
                     continue;
                 }
@@ -1659,6 +1760,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             const std::vector<int>& polys)
         {
             batch.SetMVP(pM);
+            BrushTint tint(pXform, M);
+            tint.Apply();
             DrawModel(dummy, pM, M, btex, st, &polys, &batch, kPassBlended);
             batch.Flush(m_MetalTex);
         });
@@ -1668,12 +1771,54 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
 #endif
 
     std::vector<AlphaQueueEntry> alphaQueue;
-    BuildAlphaQueue(pXform,pDyn,pEye3,camF,alphaQueue);
+    AlphaQueueSnapshot alphaSnapshot;
+    bool globalParticles=false;
+#if defined(__linux__)
+    const char* sortMode=getenv("LT_PARTICLE_SORT");
+    globalParticles=!getenv("LT_LEGACY_ALPHA_ORDER") && !(sortMode && !strcmp(sortMode,"0"));
+#endif
+    const char* spriteSort=getenv("LT_PARTICLE_SORT_SPRITES");
+    const bool globalSprites=globalParticles && !(spriteSort && !strcmp(spriteSort,"0"));
+    BuildAlphaQueue(pXform,pDyn,pEye3,camF,alphaQueue,globalParticles?&alphaSnapshot:nullptr);
+    // Keep ordered runs across adjacent compatible particle/sprite entries.
+    // Flush before *any* fog or matrix change, so the batcher cannot apply
+    // the next object's state to an earlier translucent fragment.
+    bool fxPending=false, fxNoFog=false;
+    auto finishFX=[&](){
+        if(!fxPending)return;
+        batch.Flush(m_MetalTex);
+        if(fxNoFog) LTMetal_SetFog(m_FogWorld.m_bOn,m_FogWorld.m_fNear,m_FogWorld.m_fFar,m_FogWorld.m_RGB);
+        fxPending=false;
+    };
+    auto beginFX=[&](bool nofog){
+        if(fxPending && fxNoFog!=nofog)finishFX();
+        if(!fxPending){
+            batch.SetMVP(MVP);fxNoFog=nofog;fxPending=true;
+            if(nofog)LTMetal_SetFog(false,0,1,nullptr);
+        }
+    };
     for (size_t i=0;i<alphaQueue.size();)
     {
         const auto& entry=alphaQueue[i];
         if (entry.model<0)
         {
+            if(globalParticles)
+            {
+                if(entry.model==-2)
+                {
+                    const auto& sp=alphaSnapshot.sprites[entry.item];
+                    beginFX(sp.m_Draw.m_bNoFog);
+                    DrawSpriteQuad(dummy,MVP,sp.m_Draw,sp.m_Pos,camR,camU,camF,pEye3,st,&batch);
+                }
+                else
+                {
+                    const auto& ps=alphaSnapshot.systems[entry.item];
+                    beginFX(ps.m_bNoFog);
+                    DrawParticles(dummy,MVP,ps,camR,camU,camF,pEye3,st,&batch,&alphaSnapshot.particles[entry.particle]);
+                }
+                ++i;
+                continue;
+            }
             LTDynamicParticles ps;
             if (pDyn && pDyn->GetParticleSystem(entry.item,ps))
             {
@@ -1688,12 +1833,23 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             continue;
         }
 
+        finishFX();
         const LTWorldModelHeader& M=mdl[entry.model];
         float fObjAlpha=1;
         const bool bObjAlpha=ModelObjectAlpha(M,pXform,&fObjAlpha);
+        BrushTint tint(pXform, M);
+        bool indicatorGlass = false;
         std::vector<const LT3DTexture*> btex(M.m_Textures.size(),nullptr);
         for (size_t k=0;k<M.m_Textures.size();++k)
-            btex[k]=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetTexture(M.m_Textures[k],true);
+        {
+            const auto* t=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetTexture(M.m_Textures[k],true);
+            btex[k]=t;
+            if (bObjAlpha && tint.glow)
+            {
+                btex[k]=GetIndicatorGlassTexture(M.m_Textures[k],fObjAlpha,t);
+                indicatorGlass |= btex[k]!=t;
+            }
+        }
         float Local[16],ModelMVP[16];
         const float* pUse=LTIsMainWorldBSP(M)?MVP:MVPBias;
         if (pXform && pXform->GetModelTransform(M.m_sName,Local))
@@ -1707,9 +1863,53 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         do { polys.push_back((int)alphaQueue[i++].item); }
         while (i<alphaQueue.size() && alphaQueue[i].model==model);
         batch.SetMVP(pUse);
+        tint.Apply();
+#if defined(__linux__)
+        // The indicator sits over a sign. Accept equal depth for this
+        // overlay only, while retaining depth testing against other walls.
+        if (tint.glow)
+        {
+            LTGLES_SetDepthMode(1);
+            if (getenv("LT_BRUSHGLOWTRACE"))
+            {
+                static std::set<std::string> seen;
+                if (seen.insert(M.m_sName).second)
+                {
+                    printf("[LIGHTOVERLAY] %s alpha=%.3f polies=%zu\n",
+                           M.m_sName.c_str(),fObjAlpha,polys.size());
+                    for (size_t k=0;k<btex.size();++k)
+                    {
+                        const auto* t=btex[k];
+                        printf("[LIGHTOVERLAY]   %s loaded=%d coverage=%.3f texalpha=%d empty=%d\n",
+                               M.m_Textures[k].c_str(),t!=nullptr,
+                               t?t->m_fConstAlpha:0.0f,t?int(t->m_bTexAlpha):0,
+                               t?int(t->m_bFullyTransparent):0);
+                    }
+                    fflush(stdout);
+                }
+            }
+        }
+#endif
         DrawModel(dummy,pUse,M,btex,st,&polys,&batch,bObjAlpha?kPassAll:kPassBlended);
         batch.Flush(m_MetalTex);
+#if defined(__linux__)
+        if (indicatorGlass && (tint.rgb[0]>0.1f || tint.rgb[1]>0.1f || tint.rgb[2]>0.1f) &&
+            (getenv("LT_BRUSHGLOWTRACE") || getenv("LT_INDICATORGLASS_TRACE")))
+        {
+            static std::set<std::string> lit;
+            if (lit.insert(M.m_sName).second)
+            {
+                printf("[INDICATORGLASS] active %s RGB=(%.2f %.2f %.2f)\n",
+                       M.m_sName.c_str(),tint.rgb[0],tint.rgb[1],tint.rgb[2]);
+                fflush(stdout);
+            }
+        }
+        if (tint.glow) LTGLES_SetDepthMode(0);
+#endif
     }
+
+    finishFX();
+    if(globalParticles)st.m_nObjects+=(unsigned)alphaSnapshot.systems.size();
 
     // ---- pass 5: TRANSLUCENT MODELS ------------------------------------- //
     //
@@ -1770,6 +1970,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         {
             LTDynamicSprite sp;
             if (!pDyn->GetSprite(i, sp) || sp.m_bReallyClose) continue;
+            if(globalSprites && !sp.m_bNoZ && !sp.m_Draw.m_bRotatable && sp.m_Draw.m_nBlendOp==0)continue;
             const float dx = sp.m_Pos[0]-pEye3[0], dy = sp.m_Pos[1]-pEye3[1], dz = sp.m_Pos[2]-pEye3[2];
             v.push_back(std::make_pair(-(dx*dx + dy*dy + dz*dz), sp));
         }
@@ -1792,8 +1993,8 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
 #endif
         }
     }
-    // ---- pass 5c: particle systems -- see the software pass (5dh) ----- //
-    if (pDyn)
+    // ---- pass 5c: legacy unsorted-across-emitters path only ------------- //
+    if (pDyn && !globalParticles)
     {
         const std::vector<unsigned int> order = LTParticleSystemsBackToFront(pDyn, false, pEye3);
         for (size_t i = 0; i < order.size(); ++i)
@@ -1830,6 +2031,9 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     }
     pt.Mark(CPassTimer::kSprites);
 
+#if defined(__linux__)
+    LTGLES_SetAtmosphere({},0,nullptr,0,nullptr,0);
+#endif
     // ---- pass 6: FLAG_REALLYCLOSE -- the player-view weapon -------------- //
     // The software pass's rule (ltworldrender.cpp pass 6): last, depth
     // cleared, its own near plane, same x/y projection. Never in a mirror.
@@ -2156,11 +2360,14 @@ bool LTWorldMetal_MenuObjects(int nOutW, int nOutH, const int* pRect4, bool bCle
         LTModelDraw::LTModelLighting unlit;
         memset(&unlit, 0, sizeof(unlit));
         for (int k = 0; k < 3; ++k) unlit.m_Ambient[k] = it.m_RGB[k];
+        batch.SetOrdered(LTModelDraw::AlphaFaceSortNeeded(
+            *it.m_pModel, it.m_pSkins, it.m_nSkins, 0));
         LTModelDraw::Draw(dummy, *it.m_pModel, it.m_MVP, it.m_Normal,
                           it.m_nSkins ? it.m_pSkins : 0, it.m_nSkins,
                           0, false, pPose, &batch, false, it.m_bUnlit ? &unlit : 0,
                           it.m_nMirrorModel);
         batch.Flush(handles);
+        batch.SetOrdered(false);
     }
     LTMetal_EndScene();
     return true;

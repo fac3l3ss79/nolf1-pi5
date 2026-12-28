@@ -10,6 +10,8 @@
 #endif // _MSC_VER > 1000
 
 
+#include "PopupTextLayout.h"
+
 class CPopupText
 {
 public:
@@ -34,6 +36,7 @@ private:
 
 	void	ClearSurfaces();
 	void	ShowText(int nStringId);
+	bool	DrawPage(int page);
 	void	CreateScaleFX(char *szFXName);
 
 	LTRect			m_rcRect;
@@ -43,6 +46,11 @@ private:
 
 	int				m_nLineHeight;
 	int				m_nKey;
+	LTPopupLayout::Rect m_ReadingRect;
+	std::vector<LTPopupLayout::Line> m_Lines;
+	int m_nPage = 0;
+	int m_nLinesPerPage = 1;
+	int m_nTextWidth = 0;
 
 	HSURFACE		m_hForeSurf;
 	CLTGUIFont		*m_pForeFont;

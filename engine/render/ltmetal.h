@@ -128,6 +128,9 @@ struct LTMetalVert
     // LTMetal_SetLightMap names; negative = no lightmap. The stride grew from
     // 32 to 40 bytes, and every vertex descriptor of it with it.
     float m_LM[2] = { -1.0f, -1.0f };
+#if defined(__linux__)
+    float m_Cloud = 0.0f;
+#endif
 };
 
 // ⚠️ THE LEVEL'S LIGHTMAP ATLAS (HANDOVER 5fc), a texture from
@@ -184,6 +187,9 @@ struct LTMetalEnvVert
     float m_RGB[3];
     float m_UV2[2];
     float m_LM[2] = { -1.0f, -1.0f };     // the lightmap (5fc), as LTMetalVert
+#if defined(__linux__)
+    float m_Cloud = 0.0f;
+#endif
 };
 // bChrome (5en): the model-chrome combine, lerp(env, base, base.a), instead
 // of the world's min(1, base + base.a * env).

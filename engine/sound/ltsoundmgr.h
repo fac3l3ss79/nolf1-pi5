@@ -10,12 +10,8 @@
 // class translates PLAYSOUND_ flags into mixer parameters and hands out
 // handles. Every line of it should be traceable to the header it implements.
 //
-// ⚠️ WHAT IS DECLINED, LOUDLY RATHER THAN FAKED. Eleven of the interface's
-// twenty-four methods are reverb, occlusion, obstruction and EAX filter
-// controls -- a hardware-era API that no macOS output has an equivalent for.
-// They return LT_UNSUPPORTED and say so ONCE, in the same spirit as the GameSpy
-// stub (HANDOVER.md §6): a caller that takes the "unavailable" path is correct,
-// and a caller that gets LT_OK from a filter that did nothing is not.
+// The mixer implements software room reverb and caller-supplied occlusion/
+// obstruction. Named EAX filters and hardware 3D providers are unsupported.
 //
 // ⚠️ SOUNDS ARE CACHED BY NAME AND DECODED ONCE. NOLF plays the same footstep
 // hundreds of times; decoding an MP3 per play would be an audible stall on the
@@ -136,6 +132,7 @@ private:
     std::map<std::string, unsigned int> m_Dropped;  // no voice free (5et)
     std::map<std::string, unsigned int> m_Starved;  // in earshot, started without a channel
     bool                            m_bSaidUnsupported;
+    ReverbProperties                m_Room{REVERBPARAM_ALL,0,REVERB_ACOUSTICS_GENERIC,0.02f,1.0f,1.0f};
     bool                            m_bListenerInClient;
     float                           m_ListenerPos[3];
     float                           m_ListenerQuat[4];

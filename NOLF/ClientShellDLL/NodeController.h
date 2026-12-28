@@ -156,6 +156,7 @@ class CNodeController
 		CCharacterFX*	GetCFX() const { return m_pCharacterFX; }
 
 		LTBOOL	IsLipSynching();
+		void	StopLipSync();
 
 		// Updates
 		void	Update();

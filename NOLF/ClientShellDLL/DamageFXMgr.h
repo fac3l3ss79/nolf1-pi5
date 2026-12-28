@@ -58,6 +58,7 @@ public:
     LTBOOL IsPoisoned()  {return m_bPoison || m_bPoisonFade; }
     LTBOOL IsStunned()   {return m_bStun || m_bStunFade; }
     LTBOOL IsSleeping()  {return m_bSleeping || m_bSleepingFade; }
+    LTBOOL IsSleepInputLocked() const { return m_bSleeping; }
     LTBOOL IsBurning()   {return m_bBurn || m_bBurnFade; }
     LTBOOL IsChoking()   {return m_bChoke || m_bChokeFade; }
     LTBOOL IsElectrocuted()  {return m_bElectrocute || m_bElectrocuteFade; }

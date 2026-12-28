@@ -11,8 +11,10 @@
 #include "lithtech.h"
 
 #include "ltworldrender.h"
+#include "ltskyfog.h"
 #include "ltworldcollide.h"
 #include "ltmodeldraw.h"
+#include "ltmodellightfill.h"
 #include "ltdtx.h"
 #include "ltspr.h"
 #include "ltfilemgr.h"
@@ -879,6 +881,9 @@ void LTBuildModelDepthBias(const float* pEye3, float* pOut16)
 static LTWorldLiveFn s_pfnLive = 0;
 void LTWorldScene_SetLiveQuery(LTWorldLiveFn fn) { s_pfnLive = fn; }
 
+static LTWorldLiveSpriteFn s_pfnLiveSprite = 0;
+void LTWorldScene_SetLiveSpriteQuery(LTWorldLiveSpriteFn fn) { s_pfnLiveSprite = fn; }
+
 static LTWorldLivePoseFn s_pfnLivePose = 0;
 void LTWorldScene_SetLivePoseQuery(LTWorldLivePoseFn fn) { s_pfnLivePose = fn; }
 bool LTWorldScene_LivePose(size_t i, float* pPos3, float* pQuat4)
@@ -1061,6 +1066,16 @@ bool CLTWorldScene::ResolveObjectSprite(size_t i, LTSpriteDraw& out, bool bSky) 
     const std::vector<LTWorldObject>& obj = m_World.GetObjects();
     if (i >= obj.size()) return false;
 
+    // World-file server sprites are excluded from the dynamic-sprite pass.
+    // Read their current sprite state here, including script-driven changes.
+    // Leave sky slots on their dedicated rendering path.
+    const int nLive = LiveState(i, obj[i]);
+    if (nLive == 0) return false;
+    static const bool bFileSprites = getenv("LT_FILESPRITES") != 0;
+    if (!bSky && nLive == 1 && !bFileSprites && s_pfnLiveSprite &&
+        s_pfnLiveSprite((unsigned int)i, out))
+        return true;
+
     bool bFileOn = true;
     const LTSpriteDraw* pDraw = 0;
     const CLTSprite* pAnim = 0;
@@ -1083,10 +1098,15 @@ bool CLTWorldScene::ResolveObjectSprite(size_t i, LTSpriteDraw& out, bool bSky) 
 
     // ⚠️ THE LIVE STATE WINS when there is one -- ScaleSprite's on/off
     // messages set FLAG_VISIBLE on the server object (LiveState above).
-    const int nLive = LiveState(i, obj[i]);
-    if (nLive == 0) return false;
     if (nLive < 0 && !bFileOn) return false;
     out = *pDraw;
+    if (!bSky)
+    {
+        // ScaleSprite::ReadProp sets FLAG_FOGDISABLE for additive/multiply.
+        // Preserve that rule even in file-only/walk-mode rendering.
+        const LTWorldProperty* pFog = obj[i].Find("FogDisable");
+        out.m_bNoFog = out.m_nBlendOp != 0 || (pFog && pFog->m_bBool);
+    }
     // ⚠️ ITS FRAME OF THE MOMENT (5em): 423 placements are animated -- candle
     // and fire flickers, FlrSpr01 -- and showed frame 0. The level started
     // them; the preload asks through here too, so both see the same frame.
@@ -1583,6 +1603,89 @@ const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName
 }
 
 
+// The script controls emitted RGB, not the unused DTX alpha channel. Recover
+// only zero-alpha glass on a brush the caller has classified as a glow.
+// Additive compositing leaves the underlying sign visible, and black RGB
+// contributes exactly zero when the script turns the light off.
+const LT3DTexture* CLTWorldScene::GetIndicatorGlassTexture(const std::string& sName,
+                                                         float fAlpha, const LT3DTexture* pBase)
+{
+    if (!pBase || !pBase->m_bFullyTransparent || pBase->m_bTexAlpha ||
+        pBase->m_fConstAlpha != 0.0f || !pBase->m_pRGBA ||
+        pBase->m_Width <= 0 || pBase->m_Height <= 0) return pBase;
+
+    // Do NOT reinterpret Nothing.dtx, Invisible.dtx or ordinary windows.
+    std::string path = LowerOf(sName);
+    std::replace(path.begin(), path.end(), '/', '\\');
+    if (path.compare(0, 10, "tex\\glass\\") != 0) return pBase;
+
+    static const float strength = []() {
+        const char* v = getenv("LT_INDICATORGLASS_STRENGTH");
+        if (!v || !*v) return 0.75f;
+        char* end = nullptr;
+        const float f = strtof(v, &end);
+        return end != v && !*end && std::isfinite(f) ? std::clamp(f, 0.0f, 1.0f) : 0.75f;
+    }();
+    if (strength <= 0.0f) return pBase;
+
+    const std::string key = sName + "|indicatorglass";
+    auto it = m_Textures.find(key);
+    CachedTex* pC = it != m_Textures.end() ? it->second : nullptr;
+    if (!pC)
+    {
+        pC = new CachedTex();
+        pC->m_nSurfaceType = -1;
+        pC->m_bValid = true;
+        pC->m_fChanAlpha = 1.0f;
+
+        // A flat transparent carrier has no RGB detail to preserve; use one
+        // neutral pixel so it cannot extinguish the script's red/amber RGB.
+        // If the original material has an RGB pattern, retain it as the mask.
+        const unsigned char* pixels = pBase->m_pRGBA;
+        const size_t nBytes = (size_t)pBase->m_Width * pBase->m_Height * 4;
+        bool patterned = false;
+        unsigned char peak = 0;
+        for (size_t q = 0; q < nBytes; q += 4)
+        {
+            patterned |= pixels[q] != pixels[0] || pixels[q+1] != pixels[1] ||
+                         pixels[q+2] != pixels[2];
+            peak = std::max(peak, std::max(pixels[q], std::max(pixels[q+1], pixels[q+2])));
+        }
+        // Effectively black RGB also carries no useful emission mask.
+        // The script's colour alone can be tested without another rebuild.
+        static const char* mask = getenv("LT_INDICATORGLASS_MASK");
+        const bool useMask = patterned && peak >= 32 && !(mask && !strcmp(mask, "0"));
+        if (useMask)
+        {
+            pC->m_Tex = *pBase;
+            pC->m_Tex.m_pPixelOwner = pBase;
+        }
+        else
+        {
+            pC->m_RGBA.assign(4, 255);
+            pC->m_Tex.m_pRGBA = pC->m_RGBA.data();
+            pC->m_Tex.m_Width = pC->m_Tex.m_Height = 1;
+        }
+        pC->m_Tex.m_bFullyTransparent = false;
+        pC->m_Tex.m_bAlphaTest = false;
+        pC->m_Tex.m_bBlend = true;
+        pC->m_Tex.m_bTexAlpha = false;
+        pC->m_Tex.m_nBlendOp = 1;
+        m_Textures[key] = pC;
+        if (getenv("LT_BRUSHGLOWTRACE") || getenv("LT_INDICATORGLASS_TRACE"))
+        {
+            printf("[INDICATORGLASS] %s alpha=0 -> additive, RGB=%s peak=%u strength=%.2f\n",
+                   sName.c_str(), useMask ? "original" : "neutral",
+                   (unsigned)peak, strength);
+            fflush(stdout);
+        }
+    }
+
+    // Same lifetime and immediate-flush contract as GetObjectAlphaTexture.
+    pC->m_Tex.m_fConstAlpha = fAlpha * strength;
+    return &pC->m_Tex;
+}
+
 // ----------------------------------------------------------------------- //
 //
 // The sprite clock's consumers (HANDOVER 5em) -- see ltworldrender.h.
@@ -1882,14 +1985,14 @@ void CLTWorldScene::DrawParticles(const LT3DTarget& t, const float* pMVP,
                                   const LTDynamicParticles& ps,
                                   const float* pRight3, const float* pUp3,
                                   const float* pFwd3, const float* pEye3,
-                                  Stats& st, ILTWorldGeomSink* pSink)
+                                  Stats& st, ILTWorldGeomSink* pSink, const LTDynamicParticle* single)
 {
     const float kNearZ = 4.0f;
     static const int kIdx[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
     const float kU[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
     const float kV[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     std::vector<std::pair<float, unsigned int>> order;
-    if (ps.m_nBlendOp == 0)
+    if (!single && ps.m_nBlendOp == 0)
     {
         order.reserve(ps.m_nParts);
         for (unsigned int i=0;i<ps.m_nParts;++i)
@@ -1900,9 +2003,10 @@ void CLTWorldScene::DrawParticles(const LT3DTarget& t, const float* pMVP,
         }
         std::sort(order.begin(),order.end());
     }
-    for (unsigned int i = 0; i < ps.m_nParts; ++i)
+    const unsigned int count=single?1:ps.m_nParts;
+    for (unsigned int i = 0; i < count; ++i)
     {
-        const LTDynamicParticle& q = ps.m_pParts[order.empty()?i:order[i].second];
+        const LTDynamicParticle& q = single?*single:ps.m_pParts[order.empty()?i:order[i].second];
         const float a = ParticleAlphaStep(q.m_fAlpha * ps.m_fAlpha);
         if (a <= 0.0f || !(q.m_fSize > 0.0f)) continue;
         float fZ = 0.0f;
@@ -2341,6 +2445,11 @@ CLTWorldScene::CachedModel* CLTWorldScene::GetModel(const std::string& sModel,
                sModel.c_str(), (unsigned)pC->m_nSkins, nMax,
                (nMax >= (int)pC->m_nSkins) ? "   ⚠️  SHORT -- those pieces draw untextured" : "");
         printf("       skins: %s\n", sSkin.empty() ? "(none)" : sSkin.c_str());
+        printf("       alpha %.4f, blend op %d, face sorting %s\n",
+               fAlpha, nBlendOp,
+               LTModelDraw::AlphaFaceSortNeeded(pC->m_Model, pC->m_Skins, pC->m_nSkins, 0)
+                   ? "enabled" : "not selected");
+
         for (size_t i = 0; i < pcs.size(); ++i)
             printf("       piece %-2u %-22s -> skin %u%s\n",
                    (unsigned)i, pcs[i].m_sName.c_str(), pcs[i].m_nTexture,
@@ -2408,6 +2517,52 @@ bool CLTWorldScene::IsTwoSidedBrush(const LTWorldModelHeader& m) const
             !strcasecmp(m.m_sName.c_str(), "RotatingWorldModel1"));
 }
 
+bool CLTWorldScene::SetSkyPanTexture(const char* name)
+{
+    m_pSkyPanTexture = name && *name && m_bLoaded ? GetTexture(name) : nullptr;
+    if (getenv("LT_ATMOSTRACE"))
+        printf("[ATMOS] cloud texture '%s': %s\n", name?name:"",m_pSkyPanTexture?"loaded":"off/unavailable");
+    return !name || !*name || m_pSkyPanTexture;
+}
+
+bool CLTWorldScene::SetSkyPanInfo(float x,float z,float sx,float sz)
+{
+    if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(sx) ||
+        !std::isfinite(sz) || fabsf(sx)<0.001f || fabsf(sz)<0.001f) return false;
+    m_SkyPan[0]=x; m_SkyPan[1]=z; m_SkyPan[2]=sx; m_SkyPan[3]=sz;
+    return true;
+}
+
+bool CLTWorldScene::CloudReceiver(const LTWorldModelHeader& M,size_t q)
+{
+    // The v62 shadow-receiver flag is not established by this parser. A
+    // conservative static collision test substitutes for it: never project
+    // onto indoor ceilings, moving brushes, or regions without valid rays.
+    if (!m_bCloudMask || !LTIsMainWorldBSP(M) || q>=M.m_Polys.size()) return false;
+    if (m_CloudReceivers.size()!=M.m_Polys.size()) m_CloudReceivers.assign(M.m_Polys.size(),0);
+    auto& cached=m_CloudReceivers[q];
+    if (cached) return cached==2;
+    cached=1;
+    const auto& po=M.m_Polys[q];
+    if (po.m_nSurface>=M.m_Surfaces.size()) return false;
+    const auto& sf=M.m_Surfaces[po.m_nSurface];
+    if (sf.m_nFlags & (kSURF_BRIGHT|kSURF_TRANSPARENT|kSURF_INVISIBLE|kSURF_SKY) ||
+        sf.m_nPlane>=M.m_Planes.size() || po.m_Verts.size()<3) return false;
+    const float* n=M.m_Planes[sf.m_nPlane].m_Normal;
+    if (n[1]<-0.05f) return false;
+    float p[3]={};
+    for (const auto& v:po.m_Verts)
+    {
+        if (v.m_nPoint>=M.m_Points.size()) return false;
+        for(int k=0;k<3;++k) p[k]+=M.m_Points[v.m_nPoint].m_Pos[k];
+    }
+    for(int k=0;k<3;++k) p[k]=p[k]/po.m_Verts.size()+2*n[k];
+    const float to[3]={p[0],std::max(p[1]+64.0f,M.m_Max[1]+64.0f),p[2]};
+    float hit[3], normal[3], t;
+    if (!LTGetWorldCollide()->RaySegment(p,to,hit,normal,&t)) cached=2;
+    return cached==2;
+}
+
 bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
 {
     m_pFileMgr = pFileMgr;
@@ -2415,6 +2570,9 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
     m_bLoaded = false;
     m_pSky = 0;
     m_Static.m_bValid = false;      // rebuilt by the Metal pass; it frees the old buffer
+    m_pSkyPanTexture=nullptr;
+    m_SkyPan[0]=m_SkyPan[1]=0; m_SkyPan[2]=m_SkyPan[3]=10;
+    m_bCloudMask=false; m_CloudReceivers.clear(); m_VerticalFog={};
     m_pVisKey = 0;                  // polygon boxes for visibility, rebuilt (5ea)
     m_bObjResValid = false;         // object models and sprites, re-resolved (5ec)
     m_sError.clear();
@@ -2716,9 +2874,10 @@ void CLTWorldScene::SkyView(const float* pEye3, float* pPos3, float* pNear, floa
 // particle systems together, using the camera-space Z of their centres.
 void CLTWorldScene::BuildAlphaQueue(const ILTWorldModelXform* xform, const ILTWorldDynamicObjects* dyn,
                                      const float* eye, const float* forward,
-                                     std::vector<AlphaQueueEntry>& out)
+                                     std::vector<AlphaQueueEntry>& out, AlphaQueueSnapshot* snapshot)
 {
     out.clear();
+    if(snapshot) { snapshot->systems.clear();snapshot->particles.clear();snapshot->sprites.clear(); }
     auto depth=[&](const float* p) {
         return (p[0]-eye[0])*forward[0]+(p[1]-eye[1])*forward[1]+(p[2]-eye[2])*forward[2];
     };
@@ -2760,22 +2919,85 @@ void CLTWorldScene::BuildAlphaQueue(const ILTWorldModelXform* xform, const ILTWo
         for (unsigned i=0;i<dyn->ParticleSystemCount();++i)
         {
             LTDynamicParticles ps;
-            if (!dyn->GetParticleSystem(i,ps) || ps.m_bReallyClose || ps.m_nBlendOp!=0 ||
+            if (!dyn->GetParticleSystem(i,ps) || ps.m_bReallyClose ||
                 !ps.m_nParts || !ps.m_pParts) continue;
-            float z=0;
-            for (unsigned q=0;q<ps.m_nParts;++q) z+=depth(ps.m_pParts[q].m_Pos);
-            z/=ps.m_nParts;
-            if (std::isfinite(z)) out.push_back({z,-1,i});
+            if(snapshot)
+            {
+                // GetParticleSystem borrows scratch storage that the very
+                // next emitter query overwrites. Snapshot every visible
+                // particle now and keep indices, never borrowed pointers.
+                const unsigned sys=(unsigned)snapshot->systems.size();
+                snapshot->systems.push_back(ps);
+                snapshot->systems.back().m_pParts=nullptr;
+                size_t first=snapshot->particles.size();
+                for(unsigned q=0;q<ps.m_nParts;++q)
+                {
+                    const auto& p=ps.m_pParts[q];
+                    const float z=depth(p.m_Pos),a=p.m_fAlpha*ps.m_fAlpha;
+                    if(!std::isfinite(z)||z<4.0f||!std::isfinite(a)||a<=0||
+                       !std::isfinite(p.m_fSize)||p.m_fSize<=0)continue;
+                    if(ParticleAlphaStep(a)<=0)continue;
+                    out.push_back({z,-1,sys,snapshot->particles.size()});
+                    snapshot->particles.push_back(p);
+                }
+                if(first==snapshot->particles.size())snapshot->systems.pop_back();
+            }
+            else if(ps.m_nBlendOp==0)
+            {
+                float z=0;
+                for (unsigned q=0;q<ps.m_nParts;++q) z+=depth(ps.m_pParts[q].m_Pos);
+                z/=ps.m_nParts;
+                if (std::isfinite(z)) out.push_back({z,-1,i});
+            }
         }
-    std::stable_sort(out.begin(),out.end(),[](const AlphaQueueEntry& a,const AlphaQueueEntry& b){
-        return a.depth>b.depth;
-    });
+    const char* spriteSort=getenv("LT_PARTICLE_SORT_SPRITES");
+    if(snapshot && dyn && !(spriteSort && !strcmp(spriteSort,"0")))
+        for(unsigned i=0;i<dyn->SpriteCount();++i)
+        {
+            LTDynamicSprite sp;
+            if(!dyn->GetSprite(i,sp)||sp.m_bReallyClose||sp.m_bNoZ||sp.m_Draw.m_bRotatable||
+               sp.m_Draw.m_nBlendOp!=0)continue;
+            float z=depth(sp.m_Pos);
+            if(!std::isfinite(z)||z<4.0f||sp.m_Draw.m_fAlpha<=0)continue;
+            if(sp.m_Draw.m_bZBias)z=std::max(4.0f,z-20.0f);
+            out.push_back({z,-2,(unsigned)snapshot->sprites.size()});
+            snapshot->sprites.push_back(std::move(sp));
+        }
+    // Pure additive effects commute, and need not be sorted if no alpha
+    // brush or sprite competes with them. Preserve their emitter batches.
+    const bool onlyAdditive=snapshot && nPolys==0 && snapshot->sprites.empty() &&
+        std::all_of(snapshot->systems.begin(),snapshot->systems.end(),
+                   [](const LTDynamicParticles& ps){return ps.m_nBlendOp==1;});
+    if(!onlyAdditive)
+        std::stable_sort(out.begin(),out.end(),[](const AlphaQueueEntry& a,const AlphaQueueEntry& b){
+            return a.depth>b.depth;
+        });
     if (getenv("LT_PARTTRACE") && !m_bReflecting)
     {
         static unsigned n=0;
-        if (n++%120==0) printf("[PART] alpha queue: %zu brush polygons, %zu particle systems\n",
-                               nPolys,out.size()-nPolys);
+        if (n++%120==0)
+        {
+            if(snapshot)printf("[PART] global alpha queue: %zu brush polygons, %zu individual particles from %zu systems, %zu sprites\n",
+                nPolys,snapshot->particles.size(),snapshot->systems.size(),snapshot->sprites.size());
+            else printf("[PART] alpha queue: %zu brush polygons, %zu particle systems\n",nPolys,out.size()-nPolys);
+        }
     }
+}
+
+LTFogState CLTWorldScene::SkyFogForDraw(const SkyDraw& draw, const float* eye, bool enabled) const
+{
+    LTFogState fog=m_FogSky;
+    fog.m_bOn=enabled && !draw.m_bNoFog;
+    if (fog.m_bOn && draw.m_pModel && !m_SkySlots.empty())
+    {
+        const auto& model=*draw.m_pModel;
+        const bool overlay=m_SkySlots.front().m_pModel!=draw.m_pModel;
+        static const float scale=LTCloudSkyFogScale(getenv("LT_SKY_CLOUD_FOG_SCALE"));
+        LTAdjustCloudSkyFog(model.m_sName.c_str(), overlay, draw.m_bHasLocal,
+                            eye[1], model.m_Min[1], model.m_Max[1], scale,
+                            fog.m_fNear, fog.m_fFar);
+    }
+    return fog;
 }
 
 void CLTWorldScene::SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out)
@@ -3247,13 +3469,26 @@ int CLTWorldScene::SelectMirrors(const float* pEye3, const float* pAt3, float fF
         }
         float fArea;
         if (nBehind == 8) continue;
-        if (nBehind > 0) fArea = 4.0f;                  // straddles the eye: assume it fills the view
+        if (nBehind > 0)
+        {
+            fArea = 4.0f; // straddles the near plane: no safe crop
+            mp.m_ScreenRect[0] = mp.m_ScreenRect[1] = -1.0f;
+            mp.m_ScreenRect[2] = mp.m_ScreenRect[3] = 1.0f;
+        }
         else
         {
             const float x0 = mn[0] < -1.0f ? -1.0f : mn[0], x1 = mx[0] > 1.0f ? 1.0f : mx[0];
             const float y0 = mn[1] < -1.0f ? -1.0f : mn[1], y1 = mx[1] > 1.0f ? 1.0f : mx[1];
             if (x1 <= x0 || y1 <= y0) continue;
             fArea = (x1 - x0) * (y1 - y0);
+            // SelectMirrors uses the software projection (Y down) and
+            // unmirrored X. Convert to the actual GLES/Metal NDC used when
+            // the main pass samples this reflection. Keep the whole AABB,
+            // not just the visible mirror polygons.
+            mp.m_ScreenRect[0] = LTWorldMirror() ? -x1 : x0;
+            mp.m_ScreenRect[2] = LTWorldMirror() ? -x0 : x1;
+            mp.m_ScreenRect[1] = -y1;
+            mp.m_ScreenRect[3] = -y0;
         }
         if (fArea < 0.004f) continue;                   // 0.1% of the view
 
@@ -3479,8 +3714,9 @@ void CLTWorldScene::ForEachActiveMirror(bool bGlass, const float* MVP, const flo
 // ⚠️ NOT YET: `StaticSunLight` (needs a sky-visibility ray, as the donor casts)
 // and the world's LIGHT TABLE -- the per-cell ambient `LightTableRes` refers
 // to, which v66 stores somewhere this port does not read. The world's single
-// `AmbientLight` stands in for it. Both are named here so their absence is a
-// known gap and not a surprise.
+// `AmbientLight` stands in for it. Use the nearby baked floor lightmap as a
+// conservative local ambient fallback for characters, described below. It
+// is not a decoder for the original light table or a direct sunlight solver.
 namespace
 {
     float g_ModelAdd[3] = { 50.0f, 50.0f, 50.0f };      // shipped autoexec.cfg
@@ -3995,8 +4231,20 @@ bool CLTWorldScene::DynLightsIn(const float* pLocal, const float* pEye3, LT3DDyn
         if (pLocal) EyeInModel(L.m_Pos, pLocal, out.m_Pos[j]);
         else for (int k = 0; k < 3; ++k) out.m_Pos[j][k] = L.m_Pos[k];
         out.m_InvR2[j] = 1.0f / (L.m_fRadius * L.m_fRadius);
+        out.m_bSoftFalloff[j] = L.m_bSoftFalloff;
         for (int k = 0; k < 3; ++k) out.m_Col[j][k] = L.m_Color[k];
-        out.m_bBackCull[j] = (L.m_Flags & FLAG_DONTLIGHTBACKFACING) ? 1 : 0;
+        out.m_Flash[j] = L.m_FlashFootprint;
+        if (pLocal && out.m_Flash[j].active())
+        {
+            // EyeInModel transforms a position by R^T and translation;
+            // this direction requires only R^T (same rigid brush matrix).
+            for (int k = 0; k < 3; ++k)
+                out.m_Flash[j].axis[k] = pLocal[k]*L.m_FlashFootprint.axis[0]
+                    + pLocal[4+k]*L.m_FlashFootprint.axis[1]
+                    + pLocal[8+k]*L.m_FlashFootprint.axis[2];
+        }
+        out.m_bBackCull[j] = ((L.m_Flags & FLAG_DONTLIGHTBACKFACING) ||
+                              out.m_Flash[j].active()) ? 1 : 0;
     }
     return out.m_n > 0;
 }
@@ -4075,12 +4323,51 @@ void CLTWorldScene::BuildModelLights()
            g_ModelAdd[0], g_ModelAdd[1], g_ModelAdd[2]);
 }
 
+// The level has already baked sunlight and other static illumination into
+// its surface lightmaps. Until the v66 ambient grid is decoded, sample the
+// actual ground below the character instead of imposing a global light floor.
+// Only the main-world geometry is eligible: a door, invisible clip brush,
+// glowing surface or moving platform is not an ambient probe.
+bool CLTWorldScene::SampleBakedModelAmbient(const float* p, float* rgb) const
+{
+    const auto& texels = m_World.GetLightMapTexels();
+    if (texels.empty() || !LTWorldCollide_Ready()) return false;
+    const float grid = m_World.GetWorldInfo().m_fLMGridSize;
+    if (!std::isfinite(grid) || grid <= 0.0f) return false;
+    const float from[3] = { p[0], p[1] + 4.0f, p[2] };
+    const float to[3] = { p[0], p[1] - 160.0f, p[2] };
+    float hit[3], normal[3], t;
+    unsigned int id = 0, m = 0, q = 0;
+    if (!LTGetWorldCollide()->RaySegment(from, to, hit, normal, &t, &id) ||
+        normal[1] < 0.35f || !LTWorldPolyDecode(id, &m, &q)) return false;
+    const auto& models = m_World.GetModels();
+    if (m >= models.size() || !LTIsMainWorldBSP(models[m])) return false;
+    const auto& M = models[m];
+    if (q >= M.m_Polys.size()) return false;
+    const auto& po = M.m_Polys[q];
+    if (po.m_nLMTexel < 0 || po.m_nSurface >= M.m_Surfaces.size()) return false;
+    const auto& sf = M.m_Surfaces[po.m_nSurface];
+    if (sf.m_nFlags & (kSURF_INVISIBLE | kSURF_TRANSPARENT | kSURF_SKY | kSURF_BRIGHT))
+        return false;
+    const size_t first = (size_t)po.m_nLMTexel;
+    if (first >= texels.size()) return false;
+    float uv[2] = {};
+    for (int a = 0; a < 2; ++a)
+        for (int k = 0; k < 3; ++k)
+            uv[a] += (hit[k] - po.m_Centre[k]) * po.m_LMAxes[a*3+k] / grid;
+    return LTModelLightFill::SampleRGB555(texels.data() + first, texels.size() - first,
+                                        po.LMWidth(), po.LMHeight(), uv[0], uv[1], rgb);
+}
+
 void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLighting& out,
-                                         bool bTrace) const
+                                         bool bTrace, bool bCharacterFill) const
 {
     for (int k = 0; k < 3; ++k)
         out.m_Ambient[k] = (m_WorldAmbient[k] + g_ModelAdd[k]) / 255.0f;
     out.m_nLights = 0;
+    // Keep the static ambient separate so a muzzle flash or lighter is not
+    // subtracted from the local fill. ModelAdd is independent of the level.
+    float staticAmbient[3] = {out.m_Ambient[0], out.m_Ambient[1], out.m_Ambient[2]};
 
     struct Cand { float lum; float dir[3]; float col[3]; const ModelLight* pL; float att; };
     std::vector<Cand> c;
@@ -4127,13 +4414,17 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
         if (d2 >= L.m_fRadius * L.m_fRadius) continue;
         const float d = sqrtf(d2);
         float att;
-        if (bQuartic) { att = 1.0f - d2 / (L.m_fRadius * L.m_fRadius); att *= att; }
+        if (bQuartic || L.m_bSoftFalloff) { att = 1.0f - d2 / (L.m_fRadius * L.m_fRadius); att *= att; }
         else            att = 1.0f - d / L.m_fRadius;
+        if (L.m_FlashFootprint.active())
+            att *= LTFlashFootprintWeight(L.m_FlashFootprint, v[0], v[1], v[2]);
         if (att <= 0.0f) continue;
         Cand k2;
         k2.pL = 0; k2.att = att;
         for (int k = 0; k < 3; ++k) k2.col[k] = L.m_Color[k] * att;
-        if (d > 1e-4f) { for (int k = 0; k < 3; ++k) k2.dir[k] = v[k] / d; }
+        if (L.m_FlashFootprint.active())
+            for (int k = 0; k < 3; ++k) k2.dir[k] = L.m_FlashFootprint.axis[k];
+        else if (d > 1e-4f) { for (int k = 0; k < 3; ++k) k2.dir[k] = v[k] / d; }
         else           { k2.dir[0] = 0.0f; k2.dir[1] = -1.0f; k2.dir[2] = 0.0f; }
         k2.lum = k2.col[0] + k2.col[1] + k2.col[2];
         c.push_back(k2);
@@ -4151,10 +4442,32 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
         for (int k = 0; k < 3; ++k)
         {
             out.m_Ambient[k] += c[i].col[k] * fAmb;
+            if (c[i].pL) staticAmbient[k] += c[i].col[k] * fAmb;
             out.m_Dir[out.m_nLights][k]   = c[i].dir[k];
             out.m_Color[out.m_nLights][k] = c[i].col[k] * (1.0f - fAmb);
         }
         ++out.m_nLights;
+    }
+
+    // Fill only a deficit in the static model light, from the area's own
+    // (bilinearly sampled) baked RGB. Dynamic lights remain additive. No
+    // constant minimum: a dark floor yields little or no extra illumination,
+    // and a sufficiently lit character needs no extra ray at all.
+    const float strength = LTModelLightFill::Strength();
+    if (bCharacterFill && strength > 0.0f &&
+        std::min(staticAmbient[0], std::min(staticAmbient[1], staticAmbient[2])) < strength)
+    {
+        float baked[3];
+        if (SampleBakedModelAmbient(p, baked))
+        {
+            float added[3];
+            LTModelLightFill::FillDeficit(staticAmbient, baked, LTLightMapScale(), strength, added);
+            for (int k = 0; k < 3; ++k) out.m_Ambient[k] += added[k];
+            if (bTrace)
+                printf("[MODELLIGHT] baked floor RGB %.3f %.3f %.3f; fill +%.3f %.3f %.3f\n",
+                       baked[0], baked[1], baked[2], added[0], added[1], added[2]);
+        }
+        else if (bTrace) printf("[MODELLIGHT] no nearby eligible baked floor\n");
     }
 
     if (bTrace)
@@ -4463,6 +4776,9 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         // A polygon with a lightmap in the atlas (5fc); all its corners then
         // take one, so a triangle is never half lightmapped.
         const bool bLM = !bBright && po.m_nLMTexel >= 0 && m_LMAtlas.m_pRGBA;
+#if defined(__linux__)
+        const bool cloud = pSink && !bBright && CloudReceiver(M,q);
+#endif
 
         for (size_t k = 1; k + 1 < po.m_Verts.size(); ++k)
         {
@@ -4481,6 +4797,9 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
                 // The dynamic lights see the point where it is in the model
                 // (5ey); a FULLBRIGHT surface takes no light of any kind.
                 if (!bBright) for (int q2 = 0; q2 < 3; ++q2) tri[v].m_P[q2] = pt.m_Pos[q2];
+#if defined(__linux__)
+                tri[v].m_Cloud=cloud?1.0f:0.0f;
+#endif
                 if (bEnv) EnvCoords(pt.m_Pos, m_EnvEye, envN, fEnvScale, &tri[v].m_U2, &tri[v].m_V2);
 
                 // ⚠️ P and Q carry the TEXEL SCALE in their length -- measured
@@ -5073,7 +5392,13 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
     // DynamicMirror() and HANDOVER.md 5as.
     const bool bDynMirror = DynamicMirror();
     float ofs[3] = { 0.0f, 0.0f, 0.0f };
-    pM->m_Model.GetOriginOffset(d.m_nAnim >= 0 ? (unsigned)d.m_nAnim : 0u, ofs);
+    LTModelDraw::BlendFrom from;
+    from.m_nAnim = d.m_nBlendAnim >= 0 ? (unsigned)d.m_nBlendAnim : 0u;
+    from.m_nKey = d.m_nBlendKey; from.m_fWeight = d.m_fBlendWeight;
+    from.m_pSnapshot = d.m_pBlendSnapshot;
+    const LTModelDraw::BlendFrom* pFrom = d.m_nBlendAnim >= 0 ? &from : nullptr;
+    LTModelDraw::BlendOriginOffset(pM->m_Model, d.m_nAnim >= 0 ? (unsigned)d.m_nAnim : 0u,
+                                   pFrom, ofs);
     if (bDynMirror) ofs[0] = -ofs[0];
 
     // LT_YTRACE=1 -- where a character is drawn against where it
@@ -5215,14 +5540,11 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
         }
 
         // The cross-fade from the previous animation, while it runs (5ek).
-        LTModelDraw::BlendFrom from;
-        from.m_nAnim = d.m_nBlendAnim >= 0 ? (unsigned)d.m_nBlendAnim : 0u;
-        from.m_nKey = d.m_nBlendKey; from.m_fWeight = d.m_fBlendWeight;
         if (LTModelDraw::BuildPoseSpan(pM->m_Model, (unsigned)d.m_nAnim, kf, kf1, fFrac, pose,
                                        bNC ? NodeTrampoline : 0, bNC ? &tr : 0,
                                        layers.empty() ? 0 : &layers[0],
                                        (unsigned)layers.size(),
-                                       d.m_nBlendAnim >= 0 ? &from : 0))
+                                       pFrom))
             pPose = &pose;
     }
 
@@ -5296,7 +5618,11 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
         }
         else
         {
-            ComputeModelLighting(d.m_Pos, ML, bTrace);
+            if (bTrace) printf("[MODELLIGHT] model %s (character fill %s)\n",
+                               d.sModel.c_str(), d.m_bCharacterLight ? "eligible" : "not eligible");
+            ComputeModelLighting(d.m_Pos, ML, bTrace,
+                d.m_bCharacterLight && hook.bTexture && !d.m_bReallyClose &&
+                !d.m_bNoLight && d.m_nBlendOp == 0);
             // ⚠️ d3d.ren's VERTEX RULE (0x1000925f..0x100092d4): colour =
             // min(255, light x ObjectColor/255 + LightAdd) per channel, the
             // light being the level's (ambient + each light x N.L) -- ModelAdd
@@ -5864,7 +6190,9 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         for (size_t d = 0; d < draws.size(); ++d)
         {
             const SkyDraw& D = draws[d];
-            t.m_bFog = bSkyFog && !D.m_bNoFog;
+            const LTFogState drawFog = SkyFogForDraw(D, sc, bSkyFog);
+            t.m_bFog = drawFog.m_bOn;
+            t.m_fFogNear = drawFog.m_fNear; t.m_fFogFar = drawFog.m_fFar;
             float LM[16];
             const float* pM = SMVP;
             if (D.m_bHasLocal) { LT3D::Multiply(SMVP, D.m_Local, LM); pM = LM; }
@@ -6082,9 +6410,12 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
                 {
                     if (!bTranslucentPass) continue;
                     float spos[3];
-                    if (!obj[i].GetPos(spos)) continue;
+                    if (!LTWorldScene_LivePose(i, spos, sd.m_Quat) &&
+                        !obj[i].GetPos(spos)) continue;
                     if (!SphereVisibleNow(spos, 512.0f)) continue;      // 5ea
-                    DrawSpriteQuad(t, MVP, sd, spos, camR, camU, camF, pEye3, st, 0);
+                    LT3DTarget spriteTarget = t;
+                    if (sd.m_bNoFog) spriteTarget.m_bFog = false;
+                    DrawSpriteQuad(spriteTarget, MVP, sd, spos, camR, camU, camF, pEye3, st, 0);
                     ++st.m_nObjects;
                     continue;
                 }

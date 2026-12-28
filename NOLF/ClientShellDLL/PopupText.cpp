@@ -7,6 +7,8 @@
 #include "InterfaceMgr.h"
 #include "GameClientShell.h"
 #include "VarTrack.h"
+#include <cstdio>
+#include <cstdlib>
 
 VarTrack	g_vtPopupAdjust;
 
@@ -111,6 +113,7 @@ void CPopupText::Term()
 
 void CPopupText::ClearSurfaces()
 {
+	if (!m_hForeSurf) return;
 	uint32 dwWidth  = 0;
 	uint32 dwHeight  = 0;
 	g_pLTClient->GetSurfaceDims(m_hForeSurf,&dwWidth,&dwHeight);
@@ -124,45 +127,46 @@ void CPopupText::ShowText(int nStringId)
 {
 	HSTRING hText = g_pLTClient->FormatString(nStringId);
 	if (!hText) return;
-
-	char* pText = g_pLTClient->GetStringData(hText);
-	if (!pText || !*pText) return;
-
-	m_pos.x = (int)(g_pInterfaceResMgr->GetXRatio() * (LTFLOAT)m_rcRect.left);
-	m_pos.y = (int)(g_pInterfaceResMgr->GetYRatio() * (LTFLOAT)m_rcRect.top);
-	int width = m_rcRect.right - m_rcRect.left;
-	int height = m_rcRect.bottom - m_rcRect.top;
-	width = (int)(g_pInterfaceResMgr->GetXRatio() * (LTFLOAT)width);
-	height = (int)(g_pInterfaceResMgr->GetYRatio() * (LTFLOAT)height);
-
-	m_dwWidth = 0;
-	m_dwHeight = 0;
-	
-	if (m_hForeSurf)
-	{
-		g_pLTClient->GetSurfaceDims(m_hForeSurf,&m_dwWidth,&m_dwHeight);
-	}
-
-	LTIntPt size = m_pForeFont->GetTextExtentsFormat(hText,width);
-	if (size.y > height) size.y = height;
-
-	if ((uint32)size.x > m_dwWidth || (uint32)size.y > m_dwHeight)
-	{
-		if (m_hForeSurf) g_pLTClient->DeleteSurface(m_hForeSurf);
-		m_hForeSurf = g_pLTClient->CreateSurface(size.x,size.y);
-		m_dwWidth = (uint32)size.x;
-		m_dwHeight = (uint32)size.y;
-	}
-
-	ClearSurfaces();
-
-	m_pos.x += (width - size.x) / 2;
-	m_pos.y += (height - size.y);
-
-	m_pForeFont->DrawFormat(hText,m_hForeSurf,0,0,(uint32)width,kWhite);
-
-	m_bVisible = LTTRUE;
+	const char* pText = g_pLTClient->GetStringData(hText);
+	const std::string text = pText ? pText : "";
 	g_pLTClient->FreeString(hText);
+	if (text.empty() || !m_pForeFont) return;
+
+	uint32 w = 640, h = 480;
+	g_pLTClient->GetSurfaceDims(g_pLTClient->GetScreenSurface(), &w, &h);
+	m_ReadingRect = LTPopupLayout::ReadingRect((int)w, (int)h,
+		m_rcRect.left, m_rcRect.top, m_rcRect.right);
+	const int width = m_ReadingRect.right - m_ReadingRect.left - 1; // shadow
+	const int height = m_ReadingRect.bottom - m_ReadingRect.top - 1;
+	if (width <= 0 || height <= 0 || m_nLineHeight <= 0) return;
+
+	// Measure real glyphs, not the font manager's estimates for formatted
+	// text. Use exactly these same lines for rendering.
+	auto measure = [&](const std::string& line) {
+		if (line.empty()) return 0;
+		HSTRING hLine = g_pLTClient->CreateString(const_cast<char*>(line.c_str()));
+		if (!hLine) return 0;
+		int result = m_pForeFont->GetTextExtents(hLine).x;
+		g_pLTClient->FreeString(hLine);
+		return result;
+	};
+	m_Lines = LTPopupLayout::Wrap(text, width, measure);
+	m_nTextWidth = 1;
+	for (const auto& line : m_Lines)
+		m_nTextWidth = std::max(m_nTextWidth, line.width);
+	m_nTextWidth = std::min(m_nTextWidth, width);
+	const int pitch = m_nLineHeight + std::max(2, m_nLineHeight / 6);
+	m_nLinesPerPage = LTPopupLayout::LinesPerPage(height, pitch, (int)m_Lines.size());
+	const int pages = ((int)m_Lines.size() + m_nLinesPerPage - 1) / m_nLinesPerPage;
+	if (pages > 1)
+		m_nTextWidth = width; // reserve room for the navigation hint
+	if (std::getenv("LT_POPUPTRACE"))
+		std::fprintf(stderr, "[POPUP] id=%d screen=%ux%u rect=%d,%d-%d,%d bytes=%zu lines=%zu pages=%d\n",
+			nStringId, w, h, m_ReadingRect.left, m_ReadingRect.top,
+			m_ReadingRect.right, m_ReadingRect.bottom, text.size(), m_Lines.size(), pages);
+
+	if (!DrawPage(0)) return;
+	m_bVisible = LTTRUE;
 
 	if (g_pInterfaceMgr)
 	{
@@ -173,9 +177,46 @@ void CPopupText::ShowText(int nStringId)
 	m_nKey = GetCommandKey(COMMAND_ID_ACTIVATE);
 }
 
+// Render just the current page. No full-screen buffer and no per-frame text
+// wrapping. Use the existing MASK/ADD compositor for the text and shadow.
+bool CPopupText::DrawPage(int page)
+{
+	if (m_Lines.empty()) return false;
+	const int count = (int)m_Lines.size();
+	const int pages = (count + m_nLinesPerPage - 1) / m_nLinesPerPage;
+	page = std::max(0, std::min(page, pages - 1));
+	const int first = page * m_nLinesPerPage;
+	const int last = std::min(first + m_nLinesPerPage, count);
+	const int pitch = m_nLineHeight + std::max(2, m_nLineHeight / 6);
+	const int height = (last - first + (pages > 1 ? 1 : 0)) * pitch;
+	HSURFACE hPage = g_pLTClient->CreateSurface(m_nTextWidth, height);
+	if (!hPage) return false;
+	if (m_hForeSurf) g_pLTClient->DeleteSurface(m_hForeSurf);
+	m_hForeSurf = hPage;
+	m_dwWidth = (uint32)m_nTextWidth;
+	m_dwHeight = (uint32)height;
+	ClearSurfaces();
+	m_pos.x = m_ReadingRect.left + (m_ReadingRect.right - m_ReadingRect.left - 1 - m_nTextWidth) / 2;
+	m_pos.y = m_ReadingRect.top;
+	for (int i = first; i < last; ++i)
+		m_pForeFont->Draw(const_cast<char*>(m_Lines[i].text.c_str()), m_hForeSurf,
+			0, (i - first) * pitch, LTF_JUSTIFY_LEFT, kWhite);
+	if (pages > 1)
+	{
+		char hint[64];
+		std::snprintf(hint, sizeof(hint), "Page %d/%d - PgUp/PgDn", page + 1, pages);
+		m_pForeFont->Draw(hint, m_hForeSurf, m_nTextWidth / 2,
+			(last - first) * pitch, LTF_JUSTIFY_CENTER, kWhite);
+	}
+	m_nPage = page;
+	return true;
+}
+
 void CPopupText::Clear()
 {
 	ClearSurfaces();
+	m_Lines.clear();
+	m_nPage = 0;
 
 	while (m_SFXArray.GetSize() > 0)
 	{
@@ -195,7 +236,7 @@ void CPopupText::Clear()
 
 void CPopupText::Draw()
 {
-	if (!m_bVisible) return;
+	if (!m_bVisible || !m_hForeSurf) return;
 
 	LTSurfaceBlend oldBlend = LTSURFACEBLEND_ALPHA;
 
@@ -281,6 +322,14 @@ void CPopupText::Update()
 
 LTBOOL CPopupText::OnKeyDown(int key, int rep)
 {
+	if (m_bVisible && (key == VK_PRIOR || key == VK_NEXT))
+	{
+		const int pages = ((int)m_Lines.size() + m_nLinesPerPage - 1) / m_nLinesPerPage;
+		const int next = m_nPage + (key == VK_NEXT ? 1 : -1);
+		if (next >= 0 && next < pages) DrawPage(next);
+		return LTTRUE;
+	}
+
 	// They pressed escape - close the popup
 	if (key == VK_ESCAPE)// || key == m_nKey)
 	{

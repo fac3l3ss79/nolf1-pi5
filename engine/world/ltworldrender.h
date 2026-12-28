@@ -35,6 +35,7 @@
 #include "ltworld.h"
 #include "ltworldvis.h"
 #include "lt3d.h"
+#include "ltatmosphere.h"
 #include "ltabc.h"
 
 class CLTSprite;
@@ -348,6 +349,7 @@ struct LTDynamicModel
     int         m_nBlendAnim;
     unsigned    m_nBlendKey;
     float       m_fBlendWeight;
+    std::shared_ptr<const LTModelDraw::TransitionPose> m_pBlendSnapshot;
 
     // ⚠️ THE GAME'S NODE CONTROL for this object, if it installed one
     // (ILTClient::ModelNodeControl on the CLIENT mirror). Null when none.
@@ -386,6 +388,9 @@ struct LTDynamicModel
     // a view weapon whose Weapons.txt says EnvironmentMap 1 (WeaponModel.cpp
     // 1261), a chrome Prop or PropType, a vehicle. Drawn only when opaque.
     bool        m_bChrome = false;
+
+    // World-space characters and their held weapons can use baked local fill.
+    bool        m_bCharacterLight = false;
 
     // ⚠️ THE GAME'S MODEL HOOK (5fm) is asked about this object every time it
     // is drawn: the CLIENT handle it reads the user flags of (a server
@@ -442,6 +447,8 @@ struct LTDynamicLight
     float           m_Color[3];
     float           m_fRadius;
     unsigned int    m_Flags;
+    bool            m_bSoftFalloff = false;
+    LTFlashFootprint m_FlashFootprint;
 };
 
 // ⚠️ A CANVAS PRIMITIVE (HANDOVER 5fo) -- what the game drew this frame through
@@ -582,6 +589,8 @@ public:
     // LTWorldModelAlpha below. Default: none (walk mode has no server).
     virtual bool GetModelAlpha(const std::string& /*sName*/, float* /*pAlpha*/) const { return false; }
     virtual bool IsModelFogDisabled(const std::string& /*sName*/) const { return false; }
+    // Normalised RGB from a live world's model object; false = white.
+    virtual bool GetModelRGB(const std::string& /*sName*/, float* /*rgb*/) const { return false; }
 };
 
 // ⚠️ WHERE TRIANGLES GO. The software rasteriser is not the only possible
@@ -629,6 +638,10 @@ public:
     // The fog the next frames draw with: the world's and the sky's.
     void                SetFog(const LTFogState& world, const LTFogState& sky)
     { m_FogWorld = world; m_FogSky = sky; }
+    void SetVerticalFog(const LTVerticalFog& fog) { m_VerticalFog = fog; }
+    void SetCloudMapEnabled(bool enabled) { m_bCloudMapEnabled=enabled; }
+    bool SetSkyPanTexture(const char* name);
+    bool SetSkyPanInfo(float x, float z, float sx, float sz);
     const LTFogState&   FogWorld() const { return m_FogWorld; }
     const LTFogState&   FogSky() const   { return m_FogSky; }
 
@@ -876,6 +889,12 @@ public:
 private:
 
     LTFogState          m_FogWorld, m_FogSky;
+    LTVerticalFog       m_VerticalFog;
+    const LT3DTexture* m_pSkyPanTexture = nullptr;
+    float m_SkyPan[4] = {0,0,10,10};
+    bool m_bCloudMapEnabled = true, m_bCloudMask = false;
+    std::vector<unsigned char> m_CloudReceivers; // 0 unknown, 1 blocked, 2 exposed
+    bool CloudReceiver(const LTWorldModelHeader& M, size_t poly);
     float               m_fFarZ;
 
     struct CachedTex
@@ -1035,6 +1054,10 @@ private:
     // ordinary sprite (GetSpriteTexture): a varying channel multiplies, a
     // constant one folds into the constant.
     const LT3DTexture*  GetObjectAlphaTexture(const std::string& sName, float fAlpha);
+    // GLES colour-controlled glass overlays only; normal texture variants
+    // (including intentionally invisible surfaces) are never changed.
+    const LT3DTexture*  GetIndicatorGlassTexture(const std::string& sName, float fAlpha,
+                                                 const LT3DTexture* pBase);
 
     // The object alpha a world model is drawn with, from the server's xform
     // (ILTWorldModelXform::GetModelAlpha); false = drawn as before.
@@ -1059,7 +1082,7 @@ private:
                                       const LTDynamicParticles& ps,
                                       const float* pRight3, const float* pUp3,
                                       const float* pFwd3, const float* pEye3,
-                                      Stats& st, ILTWorldGeomSink* pSink);
+                                      Stats& st, ILTWorldGeomSink* pSink, const LTDynamicParticle* single = nullptr);
     // Every alpha step's entry of every particle texture in pDyn (Metal).
     void                PreloadParticleTextures(const ILTWorldDynamicObjects* pDyn);
 
@@ -1115,11 +1138,19 @@ private:
     struct AlphaQueueEntry
     {
         float depth;
-        int model;        // -1 = particle system
-        unsigned item;    // polygon or particle-system index
+        int model;        // >=0 brush, -1 particle, -2 ordinary billboard sprite
+        unsigned item;    // polygon or snapshot system/sprite index
+        size_t particle = ~size_t(0); // index in snapshot, or legacy whole system
+    };
+    struct AlphaQueueSnapshot
+    {
+        std::vector<LTDynamicParticles> systems;
+        std::vector<LTDynamicParticle> particles;
+        std::vector<LTDynamicSprite> sprites;
     };
     void BuildAlphaQueue(const ILTWorldModelXform* xform, const ILTWorldDynamicObjects* dyn,
-                         const float* eye, const float* forward, std::vector<AlphaQueueEntry>& out);
+                         const float* eye, const float* forward, std::vector<AlphaQueueEntry>& out,
+                         AlphaQueueSnapshot* snapshot = nullptr);
 
     // Front-to-back draw order for one model; null when it is not worth it.
     const std::vector<int>* BuildOrder(const LTWorldModelHeader& m,
@@ -1183,7 +1214,8 @@ private:
     void                BuildModelLights();
     void                ComputeModelLighting(const float* pPos3,
                                              LTModelDraw::LTModelLighting& out,
-                                             bool bTrace) const;
+                                             bool bTrace, bool bCharacterFill) const;
+    bool                SampleBakedModelAmbient(const float* pPos3, float* pRGB) const;
     std::vector<ModelLight>                 m_ModelLights;
     float                                   m_WorldAmbient[3];  // 0..255
 
@@ -1259,6 +1291,7 @@ private:
         bool                            m_bNoFog = false;
     };
     void                SkyDraws(const ILTWorldModelXform* pXform, std::vector<SkyDraw>& out);
+    LTFogState          SkyFogForDraw(const SkyDraw& draw, const float* eye, bool enabled) const;
     std::map<std::string, CachedTex*>       m_Textures;
     std::map<std::string, CachedModel*>     m_Models;
     // Scratch for BuildOrder, kept across frames so the sort does not allocate.
@@ -1361,6 +1394,7 @@ private:
         std::vector<int>    m_PolyIdx;      // its polygons, indices into the model
         int                 m_nSlot;        // this frame's reflection, -1 none
         float               m_Live[4];      // this frame's plane (a door moves it)
+        float               m_ScreenRect[4]; // conservative GL NDC bounds (xmin,ymin,xmax,ymax)
     };
     std::vector<MirrorPlane>                m_Mirrors;
     std::map<const LTWorldPoly*, int>       m_MirrorOfPoly;     // polygon -> plane
@@ -1542,6 +1576,10 @@ void LTWorldScene_SetLiveQuery(LTWorldLiveFn fn);
 // the world file's placement (says so).
 typedef bool (*LTWorldLivePoseFn)(unsigned int nWorldIndex, float* pPos3, float* pQuat4);
 void LTWorldScene_SetLivePoseQuery(LTWorldLivePoseFn fn);
+
+// Optional current sprite appearance for a level-placed server sprite.
+typedef bool (*LTWorldLiveSpriteFn)(unsigned int nWorldIndex, LTSpriteDraw& out);
+void LTWorldScene_SetLiveSpriteQuery(LTWorldLiveSpriteFn fn);
 bool LTWorldScene_LivePose(size_t nWorldIndex, float* pPos3, float* pQuat4);
 
 // ⚠️ AND ITS ANIMATION (5cg): the animation the game selected (-1 = none

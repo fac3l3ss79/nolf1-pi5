@@ -97,6 +97,7 @@ class CCharacterFX : public CSpecialFX
 		ModelStyle		GetModelStyle() const { return m_cs.eModelStyle; }
 
         HLTSOUND        PlayLipSyncSound(char* szSound, LTFLOAT fRadius, LTBOOL & bSubtitle);
+		void			StopDialoguePlayback();
 		void			PlayTaunt(uint32 nTauntId, LTBOOL bForce=LTTRUE);
 		LTBOOL			IsPlayingTaunt() { return m_NodeController.IsLipSynching(); }
 
@@ -156,6 +157,7 @@ class CCharacterFX : public CSpecialFX
 
 		void UpdateSounds();
 		void HandleDialogueMsg(HMESSAGEREAD hMessage);
+		void StopDialogueSound();
 		void HandleTauntMsg(HMESSAGEREAD hMessage);
 
 		void HandleZipcordMsg(HMESSAGEREAD hMessage);

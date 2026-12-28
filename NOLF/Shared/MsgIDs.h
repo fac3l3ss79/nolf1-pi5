@@ -84,6 +84,7 @@
 
 #define MID_CLIENTFX_CREATE				230 // Server to client
 #define MID_SFX_MESSAGE					231 // Server to client
+#define MID_CINEMATIC_SKIP_DIALOGUE		232 // Server to client (accepted skip)
 
 #define	MID_CONSOLE_TRIGGER				235	// Client to server
 #define MID_EDIT_OBJECTINFO				236	// Server to client

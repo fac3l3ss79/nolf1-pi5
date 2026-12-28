@@ -173,7 +173,31 @@ CNodeController::CNodeController()
 
 CNodeController::~CNodeController()
 {
+	StopLipSync();
+}
 
+// Stop the client voice even if its character has been removed on the server.
+void CNodeController::StopLipSync()
+{
+	for (int i = 0; i < MAX_NODECONTROLS; ++i)
+	{
+		NCSTRUCT& control = m_aNodeControls[i];
+		if (!control.bValid || control.eControl != eControlLipSync)
+			continue;
+
+		if (control.hLipSyncSound && g_pLTClient)
+			g_pLTClient->KillSound(control.hLipSyncSound);
+		if (control.hLipSyncSound && control.bShowingSubtitles && g_pInterfaceMgr)
+			g_pInterfaceMgr->ClearSubtitle();
+
+		// Remove immediately, rather than leaving an invalid slot counted
+		// forever (Update only visits valid controls).
+		control.bValid = LTFALSE;
+		RemoveNodeControl(i);
+		control.Reset();
+		m_fCurLipSyncRot = 0.0f;
+		m_bOpeningMouth = LTTRUE;
+	}
 }
 
 // ----------------------------------------------------------------------- //
@@ -395,6 +419,7 @@ void CNodeController::UpdateLipSyncControl(NCSTRUCT *pNodeControl)
 		{
  			g_pInterfaceMgr->ClearSubtitle();
 		}
+		pNodeControl->bShowingSubtitles = LTFALSE;
 
         pNodeControl->pSixteenBitBuffer = LTNULL;
         pNodeControl->pEightBitBuffer = LTNULL;
@@ -1035,54 +1060,28 @@ void CNodeController::HandleNodeControlLipSyncMessage(HMESSAGEREAD hMessage)
 
 void CNodeController::HandleNodeConrolLipSync(HSTRING hSound, LTFLOAT fRadius)
 {
- 	ModelNode eModelNode = g_pModelButeMgr->GetSkeletonNode(m_pCharacterFX->GetModelSkeleton(), "LowerJaw");
-
-	// See if we are already controlling the jaw node
-	int iCtrl = FindNodeControl(eModelNode, eControlLipSync);
+	// The server sends a null string and zero radius to stop speech.
+	// Handle that without looking up a jaw node on a departing character.
+	StopLipSync();
+	if (!hSound)
+		return;
 
 	char szSound[128];
-    strcpy(szSound, g_pLTClient->GetStringData(hSound));
-    g_pLTClient->FreeString(hSound);
-
-	// Check to make sure all the info is ok...
-	if((eModelNode == eModelNodeInvalid) || fRadius <= 0.0f)
-	{
-		if(iCtrl > -1)
-		{
-			if(m_aNodeControls[iCtrl].hLipSyncSound)
-			{
-                g_pLTClient->KillSound(m_aNodeControls[iCtrl].hLipSyncSound);
-                m_aNodeControls[iCtrl].hLipSyncSound = LTNULL;
-
-				if (m_aNodeControls[iCtrl].bShowingSubtitles)
-				{
-					g_pInterfaceMgr->ClearSubtitle();
-				}
-			}
-
-            m_aNodeControls[iCtrl].bValid = LTFALSE;
-		}
-
+	strncpy(szSound, g_pLTClient->GetStringData(hSound), sizeof(szSound) - 1);
+	szSound[sizeof(szSound) - 1] = 0;
+	g_pLTClient->FreeString(hSound);
+	if (!*szSound || fRadius <= 0.0f)
 		return;
-	}
 
-	// Add the node control structure...
-	int iNodeControl = (iCtrl > -1) ? iCtrl : AddNodeControl();
+	ModelNode eModelNode = g_pModelButeMgr->GetSkeletonNode(m_pCharacterFX->GetModelSkeleton(), "LowerJaw");
+	if (eModelNode == eModelNodeInvalid)
+		return;
 
+	// Replacing a voice releases its old node reference before allocating.
+	int iNodeControl = AddNodeControl();
 	_ASSERT(iNodeControl >= 0);
-	if ( iNodeControl < 0 )
+	if (iNodeControl < 0)
 		return;
-
-	if(m_aNodeControls[iNodeControl].hLipSyncSound)
-	{
-        g_pLTClient->KillSound(m_aNodeControls[iNodeControl].hLipSyncSound);
-        m_aNodeControls[iNodeControl].hLipSyncSound = LTNULL;
-
-		if (m_aNodeControls[iNodeControl].bShowingSubtitles)
-		{
-			g_pInterfaceMgr->ClearSubtitle();
-		}
-	}
 
     m_aNodeControls[iNodeControl].bValid = LTTRUE;
 	m_aNodeControls[iNodeControl].eControl = eControlLipSync;

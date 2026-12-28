@@ -101,12 +101,12 @@ LTRESULT ILTPhysics::SetObjectMass(HOBJECT hObj, float mass) { LTSTUB("ILTPhysic
 LTRESULT ILTPhysics::GetObjectDims(HOBJECT hObj, LTVector *pNewDims) { LTSTUB("ILTPhysics::GetObjectDims"); return LT_ERROR; }
 LTRESULT ILTPhysics::GetStandingOn(HOBJECT hObj, CollisionInfo *pInfo) { LTSTUB("ILTPhysics::GetStandingOn"); return LT_ERROR; }
 LTRESULT ILTPhysics::IsWorldObject(HOBJECT hObj) { LTSTUB("ILTPhysics::IsWorldObject"); return LT_ERROR; }
-LTRESULT ILTTransform::Get(LTransform &transform, LTVector &pos, LTRotation &rot) { LTSTUB("ILTTransform::Get"); return LT_ERROR; }
-LTRESULT ILTTransform::Set(LTransform &transform, LTVector &pos, LTRotation &rot) { LTSTUB("ILTTransform::Set"); return LT_ERROR; }
-LTRESULT ILTTransform::GetPos(LTransform &transform, LTVector &pos) { LTSTUB("ILTTransform::GetPos"); return LT_ERROR; }
-LTRESULT ILTTransform::GetRot(LTransform &transform, LTRotation &rot) { LTSTUB("ILTTransform::GetRot"); return LT_ERROR; }
-LTRESULT ILTTransform::ToMatrix(LTransform &transform, LTMatrix &mat) { LTSTUB("ILTTransform::ToMatrix"); return LT_ERROR; }
-LTRESULT ILTTransform::FromMatrix(LTransform &transform, LTMatrix &mat) { LTSTUB("ILTTransform::FromMatrix"); return LT_ERROR; }
-LTRESULT ILTTransform::Inverse(LTransform &inverse, LTransform &transform) { LTSTUB("ILTTransform::Inverse"); return LT_ERROR; }
-LTRESULT ILTTransform::Multiply(LTransform &out, LTransform &t1, LTransform &t2) { LTSTUB("ILTTransform::Multiply"); return LT_ERROR; }
-LTRESULT ILTTransform::Difference(LTransform &diff, LTransform &t1, LTransform &t2) { LTSTUB("ILTTransform::Difference"); return LT_ERROR; }
+// ILTTransform::Get -- hand-written in engine/kernel/math/ltmathlt.cpp
+// ILTTransform::Set -- hand-written in engine/kernel/math/ltmathlt.cpp
+// ILTTransform::GetPos -- hand-written in engine/kernel/math/ltmathlt.cpp
+// ILTTransform::GetRot -- hand-written in engine/kernel/math/ltmathlt.cpp
+// ILTTransform::ToMatrix -- hand-written in engine/kernel/math/ltmathlt.cpp
+// ILTTransform::FromMatrix -- hand-written in engine/kernel/math/ltmathlt.cpp
+// ILTTransform::Inverse -- hand-written in engine/kernel/math/ltmathlt.cpp
+// ILTTransform::Multiply -- hand-written in engine/kernel/math/ltmathlt.cpp
+// ILTTransform::Difference -- hand-written in engine/kernel/math/ltmathlt.cpp

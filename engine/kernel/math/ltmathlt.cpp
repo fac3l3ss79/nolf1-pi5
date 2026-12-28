@@ -38,6 +38,8 @@
 #include "lithtech.h"
 
 #include "iltmath.h"
+#include "ilttransform.h"
+#include <cmath>
 #include "ltmathimpl.h"
 #include "ltquatbase.h"
 #include "ltstub.h"
@@ -192,4 +194,113 @@ LTRESULT ILTMath::GetRotationVectorsFromMatrix(LTMatrix &mMat, LTVector &vRight,
     vUp.Init     (mMat.m[0][1], mMat.m[1][1], mMat.m[2][1]);
     vForward.Init(mMat.m[0][2], mMat.m[1][2], mMat.m[2][2]);
     return LT_OK;
+}
+
+// Shared ILTTransform implementation used by the client and server hosts.
+// A transform contains only a position and a rotation, not scale or shear.
+namespace
+{
+    void IdentityTransform(LTransform& t)
+    {
+        t.m_Pos.Init(0,0,0);
+        t.m_Rot.Init();
+    }
+
+    bool TransformMatrix(const LTransform& t, LTMatrix& m)
+    {
+        double n=0;
+        for (float q:t.m_Rot.m_Quat) n+=double(q)*q;
+        if (!std::isfinite(n) || n<=1e-20 ||
+            !std::isfinite(t.m_Pos.x) || !std::isfinite(t.m_Pos.y) ||
+            !std::isfinite(t.m_Pos.z)) return false;
+        float q[4];
+        for (int i=0;i<4;i++) q[i]=float(t.m_Rot.m_Quat[i]/std::sqrt(n));
+        quat_ConvertToMatrix(q,m.m);
+        m.m[0][3]=t.m_Pos.x; m.m[1][3]=t.m_Pos.y; m.m[2][3]=t.m_Pos.z;
+        return true;
+    }
+
+    bool MatrixTransform(const LTMatrix& m, LTransform& out)
+    {
+        // Reject transforms not representable by LTransform. In particular
+        // do not silently turn a reflected or singular matrix into a rotation.
+        for (const auto& row:m.m) for(float x:row) if(!std::isfinite(x)) return false;
+        const double eps=0.002;
+        for(int i=0;i<4;i++)
+            if(std::fabs(m.m[3][i]-(i==3?1.0:0.0))>eps) return false;
+        for(int i=0;i<3;i++) for(int j=i;j<3;j++)
+        {
+            double dot=0;
+            for(int k=0;k<3;k++) dot+=double(m.m[k][i])*m.m[k][j];
+            if(std::fabs(dot-(i==j?1.0:0.0))>eps) return false;
+        }
+        double det=double(m.m[0][0])*(m.m[1][1]*m.m[2][2]-m.m[1][2]*m.m[2][1])
+                  -double(m.m[0][1])*(m.m[1][0]*m.m[2][2]-m.m[1][2]*m.m[2][0])
+                  +double(m.m[0][2])*(m.m[1][0]*m.m[2][1]-m.m[1][1]*m.m[2][0]);
+        if(std::fabs(det-1.0)>eps) return false;
+        float q[4]; quat_ConvertFromMatrix(q,m.m);
+        double n=0; for(float x:q) n+=double(x)*x;
+        if(!std::isfinite(n)||n<=1e-20) return false;
+        const double inv=1/std::sqrt(n);
+        out.m_Pos.Init(m.m[0][3],m.m[1][3],m.m[2][3]);
+        out.m_Rot.Init(float(q[0]*inv),float(q[1]*inv),float(q[2]*inv),float(q[3]*inv));
+        return true;
+    }
+
+    LTRESULT WriteTransform(LTransform& t, const LTMatrix& m)
+    {
+        if(MatrixTransform(m,t)) return LT_OK;
+        IdentityTransform(t);
+        return LT_INVALIDPARAMS;
+    }
+}
+
+LTRESULT ILTTransform::Get(LTransform& t, LTVector& pos, LTRotation& rot)
+{ LTIMPL("ILTTransform::Get"); pos=t.m_Pos; rot=t.m_Rot; return LT_OK; }
+LTRESULT ILTTransform::Set(LTransform& t, LTVector& pos, LTRotation& rot)
+{ LTIMPL("ILTTransform::Set"); t.m_Pos=pos; t.m_Rot=rot; return LT_OK; }
+LTRESULT ILTTransform::GetPos(LTransform& t, LTVector& pos)
+{ LTIMPL("ILTTransform::GetPos"); pos=t.m_Pos; return LT_OK; }
+LTRESULT ILTTransform::GetRot(LTransform& t, LTRotation& rot)
+{ LTIMPL("ILTTransform::GetRot"); rot=t.m_Rot; return LT_OK; }
+
+LTRESULT ILTTransform::ToMatrix(LTransform& t, LTMatrix& m)
+{
+    LTIMPL("ILTTransform::ToMatrix");
+    if(TransformMatrix(t,m)) return LT_OK;
+    m.Identity(); return LT_INVALIDPARAMS;
+}
+LTRESULT ILTTransform::FromMatrix(LTransform& t, LTMatrix& m)
+{
+    LTIMPL("ILTTransform::FromMatrix");
+    return WriteTransform(t,m);
+}
+LTRESULT ILTTransform::Inverse(LTransform& out, LTransform& t)
+{
+    LTIMPL("ILTTransform::Inverse");
+    LTMatrix m,inv;
+    if(!TransformMatrix(t,m)) { IdentityTransform(out); return LT_INVALIDPARAMS; }
+    Mat_InverseTransformation(&m,&inv);
+    return WriteTransform(out,inv);
+}
+LTRESULT ILTTransform::Multiply(LTransform& out, LTransform& t1, LTransform& t2)
+{
+    LTIMPL("ILTTransform::Multiply");
+    LTMatrix a,b,m;
+    if(!TransformMatrix(t1,a)||!TransformMatrix(t2,b))
+    { IdentityTransform(out); return LT_INVALIDPARAMS; }
+    MatMul(&m,&a,&b); // parent * local: rotate local translation by parent
+    return WriteTransform(out,m);
+}
+LTRESULT ILTTransform::Difference(LTransform& out, LTransform& t1, LTransform& t2)
+{
+    LTIMPL("ILTTransform::Difference");
+    LTMatrix global,parent,inv,m;
+    if(!TransformMatrix(t1,global)||!TransformMatrix(t2,parent))
+    { IdentityTransform(out); return LT_INVALIDPARAMS; }
+    // SDK: t2 + difference = t1. This is the local transform used by
+    // attachments, not merely a subtraction of world-space positions.
+    Mat_InverseTransformation(&parent,&inv);
+    MatMul(&m,&inv,&global);
+    return WriteTransform(out,m);
 }

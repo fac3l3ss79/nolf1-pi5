@@ -417,6 +417,8 @@ namespace
                                      HATTACHMENT* pAttachment);
     LTRESULT LTHost_RemoveAttachment(HATTACHMENT hAttachment);
     LTRESULT LTHost_FindAttachment(HOBJECT hParent, HOBJECT hChild, HATTACHMENT* pAttachment);
+    LTRESULT LTHost_GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& transform,
+                                           LTBOOL bWorldSpace);
     void     LTHost_ForgetFreedAttachments();
 
     LTRESULT LTHost_ServerKillSoundLoop(HLTSOUND h)
@@ -1521,6 +1523,13 @@ namespace
     public:
         LTRESULT Parse(ConParse* pParse) override { return LTConParse_Common(pParse); }
 
+        LTRESULT GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& transform,
+                                        LTBOOL bWorldSpace) override
+        {
+            LTIMPL("ILTCommon::GetAttachmentTransform");
+            return LTHost_GetAttachmentTransform(hAttachment, transform, bWorldSpace);
+        }
+
         // A data buffer -- the one StartHMessageWrite makes, so Release() frees
         // it and EndMessage leaves it alone. Sprinkles fills one for
         // SetObjectSFXMessage (5dh).
@@ -1736,8 +1745,9 @@ namespace
     // trk_SetCurAnim copies the tracker's current frame to m_Prev and the
     // transform maker slerps m_Prev -> the new frame 0 by the share of the
     // blend done (donor animtracker.cpp, transformmaker.cpp InitTransform).
-    // "The current frame" is the key the old animation was heading for
-    // (m_Cur), or its first frame while it was itself still blending in.
+    // The old single-key approximation used m_Cur (the next key) or frame
+    // zero during an interrupted fade. For visual continuity the port now
+    // captures the current interpolated main-tracker pose instead.
     // Called where the MAIN animation changes, after the new clock is chosen.
     // LT_NOANIMXFADE=1 = hold the new first frame as before (says so).
     static bool LTHost_CrossFadeOff()
@@ -1749,9 +1759,14 @@ namespace
         return b;
     }
 
+    static bool LTHost_CrossFadeOf(const SRec* p, int nAnim, LTModelDraw::BlendFrom* pOut);
+
     static void LTHost_OpenCrossFade(SRec* p, int nPrev, float fPrevStart, float fNewStart)
     {
+        LTModelDraw::BlendFrom previous;
+        const bool bInterrupted = LTHost_CrossFadeOf(p, nPrev, &previous);
         p->m_nBlendAnim = -1;
+        p->m_pBlendSnapshot.reset();
         if (LTHost_CrossFadeOff() || nPrev < 0 || fNewStart <= g_fServerTime) return;
         const CLTABCModel* pModel = LTScene_ModelForFile(p->m_sFilename.c_str());
         if (!pModel || (size_t)nPrev >= pModel->GetAnims().size()) return;
@@ -1762,6 +1777,17 @@ namespace
         p->m_nBlendAnim = nPrev;
         p->m_nBlendKey  = (f > 0.0f) ? k1 : k0;
         p->m_fBlendSec  = fNewStart - g_fServerTime;
+        // The old single-key path jumped to k1 as soon as f was nonzero.
+        // Freeze the actual interpolated pose, once per transition. If a
+        // new transition interrupts this one, sample the in-progress fade.
+        static const bool bLegacy = getenv("LT_LEGACYANIMFADE") != nullptr;
+        if (!bLegacy)
+        {
+            auto snapshot = std::make_shared<LTModelDraw::TransitionPose>();
+            if (LTModelDraw::CaptureTransitionPose(*pModel, (unsigned)nPrev, k0, k1, f,
+                                                  bInterrupted ? &previous : nullptr, *snapshot))
+                p->m_pBlendSnapshot = snapshot;
+        }
     }
 
     // The fade NOW, for a pose of animation nAnim: false when there is none.
@@ -1776,6 +1802,7 @@ namespace
         pOut->m_nAnim   = (unsigned)p->m_nBlendAnim;
         pOut->m_nKey    = p->m_nBlendKey;
         pOut->m_fWeight = w;
+        pOut->m_pSnapshot = p->m_pBlendSnapshot;
         return true;
     }
 
@@ -2220,7 +2247,7 @@ namespace
             LTTrackerState* t = State(pTracker);
             if (!t) return LT_ERROR;
             const float fStart = g_fServerTime - curTime / 1000.0f;
-            if (t->m_bMain) { t->m_pRec->m_fAnimStart = fStart; t->m_pRec->m_nBlendAnim = -1; }
+            if (t->m_bMain) { t->m_pRec->m_fAnimStart = fStart; t->m_pRec->m_nBlendAnim = -1; t->m_pRec->m_pBlendSnapshot.reset(); }
             else            t->m_fStart = fStart;
             // ⚠️ Moving the time skips the keys in between, as the donor's
             // trk_SetCurTime does (see LTHost_KeysDeliveredToNow). Body::Load
@@ -2513,7 +2540,7 @@ namespace
         SRec* p = CLTServerObjects::FromHandle(h);
         if (!p) return LT_ERROR;
 
-        if (pFilename) { p->m_sFilename = pFilename; p->m_nBlendAnim = -1; }
+        if (pFilename) { p->m_sFilename = pFilename; p->m_nBlendAnim = -1; p->m_pBlendSnapshot.reset(); }
         if (pSkinName)
         {
             // ⚠️ Skin 0 REPLACED, not appended -- the game calls this whenever
@@ -4899,6 +4926,15 @@ namespace
             if (pFwd)   pFwd->Init(f[0], f[1], f[2]);
             return LT_OK;
         }
+        void GetRotationVectorsFromMatrix(LTMatrix* mat, LTVector* up,
+                                          LTVector* right, LTVector* forward) override
+        {
+            LTIMPL("ILTCSBase::GetRotationVectorsFromMatrix");
+            if (!mat) return;
+            if (up) up->Init(mat->m[0][1], mat->m[1][1], mat->m[2][1]);
+            if (right) right->Init(mat->m[0][0], mat->m[1][0], mat->m[2][0]);
+            if (forward) forward->Init(mat->m[0][2], mat->m[1][2], mat->m[2][2]);
+        }
         void RotateAroundAxis(LTRotation* pRot, LTVector* pAxis, float amount) override
         {
             LTIMPL("ILTCSBase::RotateAroundAxis");
@@ -4975,7 +5011,7 @@ namespace
             SRec* p = CLTServerObjects::FromHandle(hObj);
             if (!p) return LT_ERROR;
 
-            if (pFilename && pFilename[0]) { p->m_sFilename = pFilename; p->m_nBlendAnim = -1; p->m_fSprStart = g_fServerTime; }
+            if (pFilename && pFilename[0]) { p->m_sFilename = pFilename; p->m_nBlendAnim = -1; p->m_pBlendSnapshot.reset(); p->m_fSprStart = g_fServerTime; }
             if (pSkinName && pSkinName[0])
             {
                 p->m_Skins.clear();
@@ -6129,7 +6165,11 @@ namespace
     void LTHost_ObjectFrame(const SRec* P, const CLTABCModel& model, bool bMirror, float* W)
     {
         float ofs[3] = { 0.0f, 0.0f, 0.0f };
-        model.GetOriginOffset(P->m_nAnim >= 0 ? (unsigned)P->m_nAnim : 0u, ofs);
+        LTModelDraw::BlendFrom from;
+        const int nAnim = LTHost_DrawAnim(P);
+        const bool bFade = LTHost_CrossFadeOf(P, nAnim, &from);
+        LTModelDraw::BlendOriginOffset(model, nAnim >= 0 ? (unsigned)nAnim : 0u,
+                                       bFade ? &from : nullptr, ofs);
         if (bMirror) ofs[0] = -ofs[0];
         LT3D::FromQuatPos(P->m_Rot, P->m_Pos, W);
         // The donor ADDS it (HANDOVER 5bt) -- the renderer's rule, shared.
@@ -6210,6 +6250,109 @@ namespace
         }
     }
 
+    // Resolve the actual attachment identified by its handle, not a child's
+    // last rendered position. Both server queries and model placement use
+    // this same socket pose and world frame.
+    bool ResolveAttachmentTransform(const Attach* a, bool bWorldSpace,
+                                    float* pPos, float* pQuat)
+    {
+        if (a->sSocket.empty())
+        {
+            if (bWorldSpace) FreeAttachTransform(a, pPos, pQuat);
+            else
+            {
+                for (int k = 0; k < 3; ++k) pPos[k] = a->ofs[k];
+                for (int k = 0; k < 4; ++k) pQuat[k] = a->rot[k];
+            }
+            return true;
+        }
+        SRec* P = a->pParent;
+
+        const CLTABCModel* pModel = 0;
+        LTModelPose pose;
+        if (!LTHost_PoseOf(P, pModel, pose)) return false;
+
+        // Characters are drawn UNmirrored (HANDOVER 5as) unless LT_DYNMIRROR.
+        static const bool bMirror = (getenv("LT_DYNMIRROR") != 0);
+        float S[16];
+        if (!LTModelDraw::SocketTransform(*pModel, pose, a->sSocket.c_str(), bMirror, S))
+            return false;
+
+        // Compose exactly as the world renderer does: W * S * O.
+        // Object-local queries omit W and return S * O.
+        float O[16], R[16];
+        LT3D::FromQuatPos(a->rot, a->ofs, O);
+        if (bWorldSpace)
+        {
+            float W[16], WS[16];
+            LTHost_ObjectFrame(P, *pModel, bMirror, W);
+            LT3D::Multiply(W, S, WS);
+            LT3D::Multiply(WS, O, R);
+        }
+        else LT3D::Multiply(S, O, R);
+
+        pPos[0] = R[3]; pPos[1] = R[7]; pPos[2] = R[11];
+        QuatFromRot(R, pQuat);
+        return true;
+    }
+
+    // Body::ReleasePowerup asks for the current attachment pose BEFORE
+    // removing it. The generated stub returned LT_ERROR and left the
+    // transform unwritten, so a detached WeaponItem could be teleported to
+    // an unrelated position. Resolve the real current socket even if the
+    // body hasn't been rendered this frame.
+    LTRESULT LTHost_GetAttachmentTransform(HATTACHMENT hAttachment, LTransform& transform,
+                                           LTBOOL bWorldSpace)
+    {
+        transform.m_Pos.Init();
+        transform.m_Rot.Init();
+
+        // Never dereference a stale or fabricated attachment handle.
+        const Attach* a = nullptr;
+        for (const Attach* candidate : g_Attach)
+            if ((HATTACHMENT)candidate == hAttachment) { a = candidate; break; }
+        if (!a || !g_Objects.IsLive(a->pParent) || !g_Objects.IsLive(a->pChild))
+            return LT_ERROR;
+
+        float p[3], q[4];
+        bool ok = ResolveAttachmentTransform(a, bWorldSpace != LTFALSE, p, q);
+        if (ok)
+        {
+            for (float v : p) if (!isfinite(v)) ok = false;
+            for (float v : q) if (!isfinite(v)) ok = false;
+            const float norm2 = q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3];
+            if (!isfinite(norm2) || norm2 < 1e-12f) ok = false;
+        }
+        if (ok)
+        {
+            transform.m_Pos.Init(p[0], p[1], p[2]);
+            transform.m_Rot.Init(q[0], q[1], q[2], q[3]);
+        }
+        else if (bWorldSpace)
+        {
+            // Known parent, missing socket/pose: callers that ignore errors
+            // still get a sensible initialized world-space fallback, not
+            // arbitrary stack bytes. The result remains LT_ERROR.
+            const SRec* parent = a->pParent;
+            if (isfinite(parent->m_Pos[0]) && isfinite(parent->m_Pos[1]) &&
+                isfinite(parent->m_Pos[2]))
+                transform.m_Pos.Init(parent->m_Pos[0], parent->m_Pos[1], parent->m_Pos[2]);
+            const float* r = parent->m_Rot;
+            if (isfinite(r[0]) && isfinite(r[1]) && isfinite(r[2]) && isfinite(r[3]))
+                transform.m_Rot.Init(r[0], r[1], r[2], r[3]);
+        }
+
+        if (getenv("LT_ATTACHTRACE"))
+        {
+            printf("[ATTACHXFORM] %s %s parent '%s' child '%s' socket '%s' pos (%.1f %.1f %.1f)\n",
+                   ok ? "ok" : "failed", bWorldSpace ? "world" : "local",
+                   a->pParent->m_sName.c_str(), a->pChild->m_sFilename.c_str(), a->sSocket.c_str(),
+                   transform.m_Pos.x, transform.m_Pos.y, transform.m_Pos.z);
+            fflush(stdout);
+        }
+        return ok ? LT_OK : LT_ERROR;
+    }
+
     bool PlaceAttached(SRec* pChild, float* pPos, float* pQuat)
     {
         Attach* a = AttachOfChild(pChild);
@@ -6225,33 +6368,21 @@ namespace
             FreeAttachTransform(a, pPos, pQuat);
             return true;
         }
-        SRec* P = a->pParent;
+        return ResolveAttachmentTransform(a, true, pPos, pQuat);
+    }
 
-        const CLTABCModel* pModel = 0;
-        LTModelPose pose;
-        if (!LTHost_PoseOf(P, pModel, pose)) return false;
-
-        // Characters are drawn UNmirrored (HANDOVER 5as) unless LT_DYNMIRROR.
-        static const bool bMirror = (getenv("LT_DYNMIRROR") != 0);
-        float S[16];
-        if (!LTModelDraw::SocketTransform(*pModel, pose, a->sSocket.c_str(), bMirror, S))
-            return false;
-
-        // The parent's world frame, exactly as the renderer builds it: the
-        // object's rotation and position, with the model's declared origin
-        // offset taken off in MODEL space.
-        float W[16];
-        LTHost_ObjectFrame(P, *pModel, bMirror, W);
-
-        // ...times the socket, times the game's own offset.
-        float O[16], WS[16], R[16];
-        LT3D::FromQuatPos(a->rot, a->ofs, O);
-        LT3D::Multiply(W, S, WS);
-        LT3D::Multiply(WS, O, R);
-
-        pPos[0] = R[3]; pPos[1] = R[7]; pPos[2] = R[11];
-        QuatFromRot(R, pQuat);
-        return true;
+    // A held model is a child of a character/body, not an independent prop.
+    // The game can hide its owner without clearing the child's FLAG_VISIBLE.
+    // It may also fail to resolve a hand socket during a model/pose change.
+    // In either case don't draw a free-floating weapon at a stale position.
+    // Keep FLAG_PORTALVISIBLE semantics for reflected characters.
+    const char* HHWeaponHiddenReason(const SRec* parent, bool bPortal, bool bPlaced)
+    {
+        const uint32 mask = bPortal ? (FLAG_VISIBLE | FLAG_PORTALVISIBLE) : FLAG_VISIBLE;
+        if (!(parent->m_Flags & mask)) return "owner hidden";
+        if (!parent->m_Color[3]) return "owner transparent";
+        if (!bPlaced) return "attachment pose unavailable";
+        return nullptr;
     }
 
     class LTServerDynamicObjects : public ILTWorldDynamicObjects
@@ -6306,6 +6437,7 @@ namespace
             // RightHand socket (Attachments.cpp CreateAttachment) -- the AI's
             // and the cinematic Cate's too. Hiding the class hid every gun in
             // every hand. LT_NOHHWEAPONS=1 = hide them all again (old, says so).
+            const Attach* held = nullptr;
             if (ClassIsA(p->m_pClass, "CHHWeaponModel"))
             {
                 static const bool s_bHideAll = []() {
@@ -6318,6 +6450,7 @@ namespace
                 // The player's own gun only in a mirror, in her hand there
                 // (Attachments.cpp:424 makes it FLAG_PORTALVISIBLE).
                 if (ClassIsA(a->pParent->m_pClass, "CPlayerObj") && !bPortal) return false;
+                held = a;
             }
 
             // ⚠️ WORLD-FILE OBJECTS ARE DRAWN BY PASS 3 already, from their own
@@ -6334,11 +6467,48 @@ namespace
             // own GetObjectPos agrees with what is drawn.
             {
                 float ap[3], aq[4];
-                if (PlaceAttached(p, ap, aq))
+                const bool placed = PlaceAttached(p, ap, aq);
+                if (placed)
                 {
                     for (int k = 0; k < 3; ++k) p->m_Pos[k] = ap[k];
                     for (int k = 0; k < 4; ++k) p->m_Rot[k] = aq[k];
                     p->m_bEverMoved = true;     // attachments are teleported (5fj)
+                }
+                if (held)
+                {
+                    // Evaluate this AFTER placement so even hidden owners retain
+                    // the old position-update behaviour for gameplay queries.
+                    // LT_OLDHHVIS=1 is an A/B switch for only this new draw guard.
+                    static const bool oldHHVis = (getenv("LT_OLDHHVIS") != nullptr);
+                    const SRec* owner = held->pParent;
+                    // Free (socket-less) attachments are intentionally allowed
+                    // to keep their position; PlaceAttached returns false for
+                    // those under the normal free-attachment update policy.
+                    const char* reason = HHWeaponHiddenReason(owner, bPortal,
+                                             placed || held->sSocket.empty());
+                    static const bool trace = (getenv("LT_HHWEAPONTRACE") != nullptr);
+                    if (trace)
+                    {
+                        // One line per state change and view type, not per draw.
+                        static std::map<const SRec*, std::string> seen[2];
+                        const std::string state = std::string(reason ? reason : "visible")
+                                                + "|" + p->m_sFilename + "|" + owner->m_sName;
+                        auto& prev = seen[bPortal ? 1 : 0][p];
+                        if (prev != state)
+                        {
+                            prev = state;
+                            printf("[HHVIS] %s%s%s model '%s' owner '%s' class '%s' flags 0x%08x alpha %u socket '%s' placed %d weapon (%.1f %.1f %.1f) owner (%.1f %.1f %.1f)\n",
+                                   bPortal ? "portal " : "", reason ? reason : "visible",
+                                   oldHHVis ? " (guard bypassed)" : "",
+                                   p->m_sFilename.c_str(), owner->m_sName.c_str(),
+                                   owner->m_pClass->m_ClassName, (unsigned)owner->m_Flags,
+                                   (unsigned)owner->m_Color[3], held->sSocket.c_str(), (int)placed,
+                                   p->m_Pos[0], p->m_Pos[1], p->m_Pos[2],
+                                   owner->m_Pos[0], owner->m_Pos[1], owner->m_Pos[2]);
+                            fflush(stdout);
+                        }
+                    }
+                    if (reason && !oldHHVis) return false;
                 }
             }
 
@@ -6378,6 +6548,7 @@ namespace
                     out.m_nBlendAnim   = (int)from.m_nAnim;
                     out.m_nBlendKey    = from.m_nKey;
                     out.m_fBlendWeight = from.m_fWeight;
+                    out.m_pBlendSnapshot = from.m_pSnapshot;
                 }
             }
             LTHost_LayersFor(p, out.m_Layers);
@@ -6410,6 +6581,9 @@ namespace
             // user flags (LTReplicate_Sync). lithtech.exe has one for every
             // object it draws; here it is made on first draw. Only while a hook
             // is installed (LT_NOMODELHOOK=1: never).
+            out.m_bCharacterLight = ClassIsA(p->m_pClass, "CCharacter") ||
+                                    ClassIsA(p->m_pClass, "Body") ||
+                                    ClassIsA(p->m_pClass, "CHHWeaponModel");
             out.m_nObjFlags = p->m_Flags;
             out.m_hHookObj  = LTWorld_ModelHookInstalled() ? LTReplicate_Ensure((void*)p) : 0;
 
@@ -8023,6 +8197,67 @@ void* LTServerHost_HandleOf(void* pGameObject)
 }
 
 
+// This is an on-demand query for the NPC smoke effect, not another per-frame
+// attachment update. Use the same placement and pose as LTServerDynamicObjects.
+int LTServerHost_GetWeaponFlash(void* hServer, float* pPos3, float* pQuat4)
+{
+    SRec* parent = CLTServerObjects::FromHandle(hServer);
+    if (!parent || !g_Objects.IsLive(parent) || !pPos3 || !pQuat4) return 0;
+
+    static const bool bMirror = (getenv("LT_DYNMIRROR") != 0);
+    int fallback = 0;
+    for (size_t i = 0; i < g_Attach.size(); ++i)
+    {
+        const Attach* a = g_Attach[i];
+        if (a->pParent != parent) continue;
+        SRec* child = a->pChild;
+        if (!child || !g_Objects.IsLive(child) || !child->m_pClass ||
+            !(child->m_Flags & FLAG_VISIBLE) ||
+            !ClassIsA(child->m_pClass, "CHHWeaponModel"))
+            continue;
+
+        float pos[3], rot[4];
+        if (!PlaceAttached(child, pos, rot)) continue;
+        // If a model has no Flash socket, the rendered weapon origin is
+        // still a much better fallback than the stale NPC root in the message.
+        if (!fallback)
+        {
+            memcpy(pPos3, pos, sizeof(pos));
+            memcpy(pQuat4, rot, sizeof(rot));
+            fallback = 2;
+        }
+
+        const CLTABCModel* model = 0;
+        LTModelPose pose;
+        if (!LTHost_PoseOf(child, model, pose)) continue;
+        float socket[16];
+        if (!LTModelDraw::SocketTransform(*model, pose, "Flash", bMirror, socket))
+            continue;
+
+        // Apply the weapon's own animation-origin offset and scale, in the
+        // same coordinate convention as its rendered model.
+        float W[16], R[16], ofs[3] = {0, 0, 0};
+        model->GetOriginOffset(child->m_nAnim >= 0 ? (unsigned)child->m_nAnim : 0u, ofs);
+        if (bMirror) ofs[0] = -ofs[0];
+        LT3D::FromQuatPos(rot, pos, W);
+        const float sg = LTOriginOffsetSign();
+        for (int c = 0; c < 3; ++c)
+        {
+            const float scale = (!LTHost_NoServerScale() && child->m_Scale[c] > 0.0f)
+                              ? child->m_Scale[c] : 1.0f;
+            for (int r = 0; r < 3; ++r) W[r*4+c] *= scale;
+        }
+        for (int r = 0; r < 3; ++r)
+            W[r*4+3] += sg * (W[r*4]*ofs[0] + W[r*4+1]*ofs[1] + W[r*4+2]*ofs[2]);
+        LT3D::Multiply(W, socket, R);
+        pPos3[0] = R[3]; pPos3[1] = R[7]; pPos3[2] = R[11];
+        QuatFromRot(R, pQuat4);
+        return 1;
+    }
+    return fallback;
+}
+
+
 bool LTServerHost_GetObjectState(void* hObj,
                                  unsigned int* pType,
                                  float* pPos3, float* pQuat4,
@@ -8098,6 +8333,30 @@ int LTServerHost_WorldObjectLive(unsigned int nWorldIndex)
 bool LTServerHost_WorldObjectPose(unsigned int nWorldIndex, float* pPos3, float* pQuat4)
 {
     return g_Objects.WorldPose(nWorldIndex, pPos3, pQuat4);
+}
+
+// Appearance of a level-placed sprite, using the same flag/colour
+// interpretation as the existing runtime GetSprite path.
+bool LTServerHost_WorldObjectSprite(unsigned int nWorldIndex, LTSpriteDraw& out)
+{
+    const SRec* p = g_Objects.WorldRecord(nWorldIndex);
+    if (!p || !g_Objects.IsLive(p) || !p->m_pGame || p->m_Type != OT_SPRITE ||
+        !p->m_bFromWorld || p->m_sFilename.empty() || p->m_bLookUnknown)
+        return false;
+
+    out = LTSpriteDraw();
+    out.m_sSprite = LTScene_SpriteFrame(p->m_sFilename, LTHost_AnimElapsed(p->m_fSprStart) * 1000.0);
+    out.m_fScaleX = p->m_Scale[0] > 0.0f ? p->m_Scale[0] : 1.0f;
+    out.m_fScaleY = p->m_Scale[1] > 0.0f ? p->m_Scale[1] : 1.0f;
+    for (int k = 0; k < 3; ++k) out.m_Colour[k] = p->m_Color[k] / 255.0f;
+    out.m_fAlpha = p->m_Color[3] / 255.0f;
+    out.m_nBlendOp = (p->m_Flags2 & FLAG2_ADDITIVE) ? 1 : ((p->m_Flags2 & FLAG2_MULTIPLY) ? 2 : 0);
+    out.m_bGlow = (p->m_Flags & FLAG_GLOWSPRITE) != 0;
+    out.m_bZBias = (p->m_Flags & FLAG_SPRITEBIAS) != 0;
+    out.m_bNoFog = (p->m_Flags & FLAG_FOGDISABLE) != 0;
+    out.m_bRotatable = LTRotatableSpritesEnabled() && (p->m_Flags & FLAG_ROTATEABLESPRITE) != 0;
+    for (int k = 0; k < 4; ++k) out.m_Quat[k] = p->m_Rot[k];
+    return true;
 }
 
 // See LTWorldScene_SetLiveAnimQuery: what world-file object i is playing (5cg),

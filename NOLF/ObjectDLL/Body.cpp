@@ -1239,9 +1239,19 @@ void Body::ReleasePowerup(HOBJECT hPowerup)
 	HATTACHMENT hAttachment;
 	if ( LT_OK == g_pLTServer->FindAttachment(m_hObject, hPowerup, &hAttachment) )
 	{
-		g_pLTServer->Common()->GetAttachmentTransform(hAttachment, tf, LTTRUE);
-		g_pTransLT->GetPos(tf, vPos);
-		g_pTransLT->GetRot(tf, rRot);
+		// Release at the current socket. If the attachment cannot be resolved,
+		// keep the drop near its body rather than using an invalid transform.
+		if ( LT_OK == g_pLTServer->Common()->GetAttachmentTransform(hAttachment, tf, LTTRUE) )
+		{
+			g_pTransLT->GetPos(tf, vPos);
+			g_pTransLT->GetRot(tf, rRot);
+		}
+		else
+		{
+			g_pLTServer->GetObjectPos(m_hObject, &vPos);
+			rRot.Init();
+			g_pLTServer->GetObjectRotation(m_hObject, &rRot);
+		}
 
 		g_pLTServer->RemoveAttachment(hAttachment);
 

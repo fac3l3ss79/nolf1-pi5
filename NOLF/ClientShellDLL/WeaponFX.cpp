@@ -34,6 +34,10 @@
 #include "VarTrack.h"
 #include "PolyDebrisFX.h"
 #include "CharacterFX.h"
+#if defined(__linux__)
+#include <cstdlib>
+#include <cstdio>
+#endif
 
 extern CGameClientShell* g_pGameClientShell;
 
@@ -279,8 +283,9 @@ LTBOOL CWeaponFX::CreateObject(ILTClient* pClientDE)
 
 	// Set the local client id...
 
-    uint32 dwId;
-    g_pLTClient->GetLocalClientID(&dwId);
+    // The Linux host's GetLocalClientID can still return LT_ERROR.
+    uint32 dwId = 0;
+    if (g_pLTClient->GetLocalClientID(&dwId) != LT_OK) dwId = 0;
     m_nLocalId = (uint8)dwId;
 
 
@@ -531,9 +536,29 @@ LTBOOL CWeaponFX::CreateObject(ILTClient* pClientDE)
 		CreateTracer();
 	}
 
+#if defined(__linux__)
+    // Restore the authored smoke flag for non-player shots in single player.
+    // Do it outside the narrow camera-dot test (cinematic camera may be
+    // moving); the renderer still clips and depth-tests the particle.
+    // The server masks WFX_MUZZLE on subsequent impacts of the same shot.
+    if (getenv("LT_NPCSMOKETRACE") && m_nShooterId == (uint8)-1 &&
+        !(m_wIgnoreFX & WFX_MUZZLE))
+        printf("[NPC-MUZZLE] shot flag=%d silenced=%d distant=%d liquid=%d source=%p\n",
+               !!(m_wFireFX & WFX_MUZZLE), !!(m_wFireFX & WFX_SILENCED),
+               (int)g_bDistantFirePos, (int)IsLiquid(m_eFirePosCode), (void*)m_hFiredFrom);
+    if (!getenv("LT_LEGACY_NPC_SMOKE") && !IsMultiplayerGame() &&
+        m_nShooterId == (uint8)-1 && m_nLocalId != m_nShooterId &&
+        m_hFiredFrom &&
+        (m_wFireFX & WFX_MUZZLE) && !(m_wFireFX & WFX_SILENCED) &&
+        !IsLiquid(m_eFirePosCode))
+    {
+        CreateMuzzleFX();
+    }
+#endif
+
 	if (g_bCanSeeFirePos)
 	{
-		// Only do muzzle fx for the client (not for AIs)...
+		// Preserve the original local-player path...
 
 		if ((m_wFireFX & WFX_MUZZLE) && (m_nLocalId == m_nShooterId))
 		{
@@ -1176,6 +1201,64 @@ void CWeaponFX::CreateMuzzleFX()
 	sp.vColor1.Init(100.0f, 100.0f, 100.0f);
 	sp.vColor2.Init(125.0f, 125.0f, 125.0f);
 
+#if defined(__linux__)
+    const bool bNPC = !getenv("LT_LEGACY_NPC_SMOKE") &&
+                      m_nShooterId == (uint8)-1 && m_nLocalId != m_nShooterId &&
+                      !IsMultiplayerGame() && !IsLiquid(m_eFirePosCode);
+    if (bNPC)
+    {
+        // A cinematic can move the shooter and fire in the same server tick.
+        // The shot message's position may be off-stage; the client's
+        // GetAttachments is also still a stub. Resolve the visible weapon
+        // against the server's current animated attachment pose instead.
+        void* hook = 0;
+        float pos[3] = {0,0,0}, quat[4] = {0,0,0,1};
+        typedef int (*WeaponFlashFn)(void*, float*, float*);
+        int source = 0;
+        if (g_pLTClient->GetEngineHook("nolf_weapon_flash_v1", &hook) == LT_OK && hook)
+            source = reinterpret_cast<WeaponFlashFn>(hook)((void*)m_hFiredFrom, pos, quat);
+        if (!source)
+        {
+            if (getenv("LT_NPCSMOKETRACE"))
+                printf("[NPC-MUZZLE] no visible weapon attachment; skipped stale origin (%.1f %.1f %.1f)\n",
+                       m_vFirePos.x,m_vFirePos.y,m_vFirePos.z);
+            return;
+        }
+        sp.vPos.Init(pos[0], pos[1], pos[2]);
+        LTRotation rot;
+        rot.Init(quat[0],quat[1],quat[2],quat[3]);
+        LTVector up, right, forward;
+        g_pLTClient->GetRotationVectors(&rot, &up, &right, &forward);
+        // Keep the distance optimization for ordinary shots, but use the
+        // corrected emitter position, not the pre-teleport coordinates.
+        LTVector camera;
+        camera.Init();
+        HOBJECT hCamera = g_pGameClientShell->GetCamera();
+        if (hCamera) g_pLTClient->GetObjectPos(hCamera, &camera);
+        if (hCamera && g_vtWeaponFXUseFOVPerformance.GetFloat() &&
+            (sp.vPos - camera).Mag() > g_vtWeaponFXMaxFireDist.GetFloat())
+        {
+            if (getenv("LT_NPCSMOKETRACE"))
+                printf("[NPC-MUZZLE] corrected position distant; skipped\n");
+            return;
+        }
+        // Spawn just ahead of the weapon, not inside the depth-tested mesh.
+        sp.vPos += forward * (source == 1 ? 1.0f : 5.0f);
+        sp.vDir = forward * 3.0f;
+        sp.vDir.y += 5.0f;
+        sp.nParticles = 3;
+        sp.fRadius = 1600.0f;
+        sp.fDuration = 1.25f;
+        if (getenv("LT_NPCSMOKETRACE"))
+            printf("[NPC-MUZZLE] origin=%s old=(%.1f %.1f %.1f) corrected=(%.1f %.1f %.1f)\n",
+                   source == 1 ? "Flash" : "weapon-origin",
+                   m_vFirePos.x,m_vFirePos.y,m_vFirePos.z,sp.vPos.x,sp.vPos.y,sp.vPos.z);
+        uint32 w=0,h=0;
+        g_pLTClient->GetSurfaceDims(g_pLTClient->GetScreenSurface(), &w, &h);
+        if (w) sp.fRadius *= float(w)/640.0f;
+    }
+#endif
+
 	if (IsLiquid(m_eFirePosCode))
 	{
 		GetLiquidColorRange(m_eFirePosCode, &sp.vColor1, &sp.vColor2);
@@ -1183,7 +1266,15 @@ void CWeaponFX::CreateMuzzleFX()
 		sp.fGravity		= 50.0f;
 	}
 
-	psfxMgr->CreateSFX(SFX_PARTICLESHOWER_ID, &sp);
+    CSpecialFX* puff = psfxMgr->CreateSFX(SFX_PARTICLESHOWER_ID, &sp);
+#if defined(__linux__)
+    if (bNPC && getenv("LT_NPCSMOKETRACE"))
+        printf("[NPC-MUZZLE] emit=%d tex=%s count=%u radius=%.2f pos=(%.1f %.1f %.1f)\n",
+               puff != LTNULL, sp.pTexture, (unsigned)sp.nParticles,
+               sp.fRadius, sp.vPos.x,sp.vPos.y,sp.vPos.z);
+#else
+    (void)puff;
+#endif
 }
 
 // ----------------------------------------------------------------------- //

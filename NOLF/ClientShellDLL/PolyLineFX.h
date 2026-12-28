@@ -41,6 +41,11 @@ struct PLFXCREATESTRUCT : public SFXCREATESTRUCT
     LTFLOAT  fMaxDistMult;
     LTBOOL   bUseObjectRotation;
     LTBOOL   bDontFadeAlphaAtEdge;
+#if defined(__linux__)
+    LTBOOL   bCenteredRibbon; // opt-in flashlight ribbon
+    LTBOOL   bPlayerFlashProfile; // first-person perspective/softness only
+    LTBOOL   bNPCFlashGradient; // shared analytic gradient, no player-specific geometry
+#endif
     uint8	 nWidthStyle;
     uint8    nNumSegments;
     LTBOOL   bAlignFlat;
@@ -66,6 +71,11 @@ inline PLFXCREATESTRUCT::PLFXCREATESTRUCT()
 	fPerturb				= 0.0f;
     bUseObjectRotation      = LTFALSE;
     bDontFadeAlphaAtEdge    = LTFALSE;
+#if defined(__linux__)
+    bCenteredRibbon         = LTFALSE;
+    bPlayerFlashProfile     = LTFALSE;
+    bNPCFlashGradient       = LTFALSE;
+#endif
     bAlignFlat              = LTFALSE;
     bAlignUp                = LTFALSE;
     bAlignUsingRot          = LTFALSE;

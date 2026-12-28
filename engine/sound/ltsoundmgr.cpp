@@ -16,6 +16,8 @@
 #include "ltmathimpl.h"
 
 #include <math.h>
+#include <algorithm>
+#include <cmath>
 #include <stdio.h>
 #include <map>
 #include <string>
@@ -167,6 +169,7 @@ LTRESULT CLTSoundMgr::PlaySound(PlaySoundInfo* pInfo, HLTSOUND& hResult)
     else                                           p.m_eMode = CLTMixer::kLocal;
 
     p.m_bLoop  = (pInfo->m_dwFlags & PLAYSOUND_LOOP) != 0;
+    p.m_bReverb = (pInfo->m_dwFlags & PLAYSOUND_REVERB) != 0;
     p.m_fInner = pInfo->m_fInnerRadius;
     p.m_fOuter = pInfo->m_fOuterRadius;
 
@@ -347,7 +350,7 @@ LTRESULT CLTSoundMgr::InitSound(InitSoundInfo* pSoundInfo)
     // the mixer runs at one rate and resamples into it, so honouring a request
     // for 11025 would mean resampling everything twice. The results field is
     // filled so the game does not think the call did nothing.
-    pSoundInfo->m_dwResults = 0;
+    pSoundInfo->m_dwResults = m_Mixer.EnvironmentEnabled()?INITSOUNDINFORESULTS_REVERB:0;
 
     if (pSoundInfo->m_nVolume <= 100)
         m_Mixer.SetVolume((float)pSoundInfo->m_nVolume / 100.0f);
@@ -359,6 +362,7 @@ LTRESULT CLTSoundMgr::InitSound(InitSoundInfo* pSoundInfo)
     printf("[SOUND] %u Hz stereo, %u voices requested, master volume %u%%\n",
            (unsigned)CLTMixer::kRate, (unsigned)pSoundInfo->m_nNumSWVoices,
            (unsigned)pSoundInfo->m_nVolume);
+    printf("[SOUND-DSP] interpolated stereo mixer; environmental DSP %s\n",m_Mixer.EnvironmentEnabled()?"enabled":"disabled (LT_AUDIO_ENV=0)");
     fflush(stdout);
     return LT_OK;
 }
@@ -477,27 +481,59 @@ LTRESULT CLTSoundMgr::ReleaseSound3DProviderList(Sound3DProvider* pList)
 
 LTRESULT CLTSoundMgr::SetReverbProperties(ReverbProperties* p)
 {
-    (void)p; SayOnce(m_bSaidUnsupported, "reverb"); return LT_UNSUPPORTED;
+    if(!p)return LT_INVALIDPARAMS;
+    if(!m_Mixer.EnvironmentEnabled()){SayOnce(m_bSaidUnsupported,"environmental DSP disabled");return LT_UNSUPPORTED;}
+    // Only read fields marked valid. Many game calls set just the volume.
+    const uint32 mask=p->m_dwParams;
+    if((mask&REVERBPARAM_VOLUME)&&!std::isfinite(p->m_fVolume))return LT_INVALIDPARAMS;
+    if((mask&REVERBPARAM_REFLECTTIME)&&!std::isfinite(p->m_fReflectTime))return LT_INVALIDPARAMS;
+    if((mask&REVERBPARAM_DECAYTIME)&&!std::isfinite(p->m_fDecayTime))return LT_INVALIDPARAMS;
+    if((mask&REVERBPARAM_DAMPING)&&!std::isfinite(p->m_fDamping))return LT_INVALIDPARAMS;
+    if((mask&REVERBPARAM_ACOUSTICS)&&p->m_dwAcoustics>=REVERB_ACOUSTICS_COUNT)return LT_INVALIDPARAMS;
+    if(mask&REVERBPARAM_VOLUME)m_Room.m_fVolume=std::clamp(p->m_fVolume,0.0f,1.0f);
+    if(mask&REVERBPARAM_ACOUSTICS)m_Room.m_dwAcoustics=p->m_dwAcoustics;
+    if(mask&REVERBPARAM_REFLECTTIME)m_Room.m_fReflectTime=std::clamp(p->m_fReflectTime,0.0f,5.0f);
+    if(mask&REVERBPARAM_DECAYTIME)m_Room.m_fDecayTime=std::clamp(p->m_fDecayTime,0.1f,20.0f);
+    if(mask&REVERBPARAM_DAMPING)m_Room.m_fDamping=std::clamp(p->m_fDamping,0.0f,2.0f);
+    CLTMixer::Reverb room;
+    room.volume=m_Room.m_fVolume;room.reflection=m_Room.m_fReflectTime;
+    room.decay=m_Room.m_fDecayTime;room.damping=m_Room.m_fDamping;
+    room.underwater=m_Room.m_dwAcoustics==REVERB_ACOUSTICS_UNDERWATER;
+    m_Mixer.SetReverb(room);
+    if(const char* trace=getenv("LT_AUDIO_TRACE");trace&&*trace&&strcmp(trace,"0")){
+        printf("[SOUND-DSP] room %u wet %.2f reflection %.3fs decay %.2fs damping %.2f%s\n",
+            (unsigned)m_Room.m_dwAcoustics,room.volume,room.reflection,room.decay,room.damping,room.underwater?" underwater":"");
+        fflush(stdout);
+    }
+    return LT_OK;
 }
 LTRESULT CLTSoundMgr::GetReverbProperties(ReverbProperties* p)
 {
-    (void)p; return LT_UNSUPPORTED;
+    if(!p)return LT_INVALIDPARAMS;
+    if(!m_Mixer.EnvironmentEnabled())return LT_UNSUPPORTED;
+    *p=m_Room;return LT_OK;
 }
 LTRESULT CLTSoundMgr::SetSoundOcclusion(HLTSOUND h, LTFLOAT f)
 {
-    (void)h; (void)f; return LT_UNSUPPORTED;
+    if(!m_Mixer.EnvironmentEnabled())return LT_UNSUPPORTED;
+    return m_Mixer.SetOcclusion((unsigned int)(uintptr_t)h,f,false)?LT_OK:LT_INVALIDPARAMS;
 }
 LTRESULT CLTSoundMgr::GetSoundOcclusion(HLTSOUND h, LTFLOAT* p)
 {
-    (void)h; if (p) *p = 0.0f; return LT_UNSUPPORTED;
+    if(!p)return LT_INVALIDPARAMS;*p=0;
+    if(!m_Mixer.EnvironmentEnabled())return LT_UNSUPPORTED;
+    return m_Mixer.GetOcclusion((unsigned int)(uintptr_t)h,*p,false)?LT_OK:LT_INVALIDPARAMS;
 }
 LTRESULT CLTSoundMgr::SetSoundObstruction(HLTSOUND h, LTFLOAT f)
 {
-    (void)h; (void)f; return LT_UNSUPPORTED;
+    if(!m_Mixer.EnvironmentEnabled())return LT_UNSUPPORTED;
+    return m_Mixer.SetOcclusion((unsigned int)(uintptr_t)h,f,true)?LT_OK:LT_INVALIDPARAMS;
 }
 LTRESULT CLTSoundMgr::GetSoundObstruction(HLTSOUND h, LTFLOAT* p)
 {
-    (void)h; if (p) *p = 0.0f; return LT_UNSUPPORTED;
+    if(!p)return LT_INVALIDPARAMS;*p=0;
+    if(!m_Mixer.EnvironmentEnabled())return LT_UNSUPPORTED;
+    return m_Mixer.GetOcclusion((unsigned int)(uintptr_t)h,*p,true)?LT_OK:LT_INVALIDPARAMS;
 }
 LTRESULT CLTSoundMgr::SetSoundFilter(HLTSOUND h, const char* p)
 {

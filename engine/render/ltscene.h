@@ -172,6 +172,8 @@ struct LTSceneObject
     // SetLightRadius. Radius 0 lights nothing.
     float           m_LightColor[3];
     float           m_fLightRadius;
+    bool            m_bSoftFalloff = false;
+    LTFlashFootprint m_FlashFootprint;
 
     // ⚠️ AN OT_CANVAS's draw function (HANDOVER 5fo): SetCanvasFn's CanvasDrawFn
     // (ltbasedefs.h) and its user data, called each frame with an
@@ -312,7 +314,7 @@ public:
     // returns 0 rather than a live handle for an unsupported type, so the game
     // takes its own "could not create" path instead of holding a handle that
     // silently never draws.
-    LTSceneObject*  CreateObject(const LTSceneCreateInfo& info);
+    LTSceneObject*  CreateObject(const LTSceneCreateInfo& info, bool bWorldMirror = false);
     const std::vector<LTSceneObject*>& Objects() const { return m_Objects; }
 
     // ⚠️ ILTCommon::SetObjectFilenames ON THE CLIENT -- how the game swaps the

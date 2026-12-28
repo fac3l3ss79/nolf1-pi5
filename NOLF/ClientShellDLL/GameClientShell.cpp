@@ -44,6 +44,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #ifdef STRICT
 	WNDPROC g_pfnMainWndProc = NULL;
@@ -835,6 +836,16 @@ LTBOOL CGameClientShell::PreChangeGameState(GameState eNewState)
 
 LTBOOL CGameClientShell::PostChangeGameState(GameState eOldState)
 {
+    // A dialogue/decision can finish after its scripted camera is already
+    // gone. Request a fresh input update on return to gameplay, AFTER the
+    // next UpdateAlternativeCamera determines whether movement is allowed.
+    if (m_InterfaceMgr.GetGameState() == GS_PLAYING &&
+        (eOldState == GS_DIALOGUE || eOldState == GS_MENU || eOldState == GS_POPUP))
+    {
+        m_nPlayerInfoChangeFlags |= CLIENTUPDATE_ALLOWINPUT;
+        if (getenv("LT_MOVEMENT_TRACE"))
+            fprintf(stderr, "[MOVE-SYNC] return from state %d: input resync queued\n", (int)eOldState);
+    }
     return LTTRUE;
 }
 
@@ -2190,11 +2201,6 @@ void CGameClientShell::UpdateCamera()
 
 void CGameClientShell::UpdatePlayerInfo()
 {
-	if (m_bAllowPlayerMovement != m_bLastAllowPlayerMovement)
-	{
-		SetInputState(m_bAllowPlayerMovement);
-	}
-
 	if (m_PlayerCamera.IsChaseView() != m_bLastSent3rdPerson)
 	{
 		m_nPlayerInfoChangeFlags |= CLIENTUPDATE_3RDPERSON;
@@ -2215,10 +2221,25 @@ void CGameClientShell::UpdatePlayerInfo()
 
 	if (m_nPlayerInfoChangeFlags & CLIENTUPDATE_ALLOWINPUT)
 	{
+        // Synchronize the local input gate and the server's movement flag.
+        // Do not reopen input on behalf of a camera when pause, chat or the
+        // sleeping effect still owns an independent input lock.
+        const LTBOOL bLocalInput = m_bAllowPlayerMovement &&
+            !m_bGamePaused && !m_InterfaceMgr.GetMessageMgr()->GetEditingState() &&
+            !m_DamageFXMgr.IsSleepInputLocked();
+        SetInputState(bLocalInput);
+        if (getenv("LT_MOVEMENT_TRACE"))
+            fprintf(stderr, "[MOVE-SYNC] state=%d external=%d last=%d allow=%d local=%d\n",
+                (int)m_InterfaceMgr.GetGameState(), (int)m_bUsingExternalCamera,
+                (int)m_bLastAllowPlayerMovement, (int)m_bAllowPlayerMovement, (int)bLocalInput);
+
         HMESSAGEWRITE hMessage = g_pLTClient->StartMessage(MID_PLAYER_UPDATE);
         g_pLTClient->WriteToMessageWord(hMessage, CLIENTUPDATE_ALLOWINPUT);
         g_pLTClient->WriteToMessageByte(hMessage, (uint8)m_bAllowPlayerMovement);
         g_pLTClient->EndMessage(hMessage);
+        // Remember the last synchronized permission, not the last rendered
+        // camera frame. UpdatePlayerInfo is skipped while dialogue is open.
+        m_bLastAllowPlayerMovement = m_bAllowPlayerMovement;
 		m_nPlayerInfoChangeFlags &= ~CLIENTUPDATE_ALLOWINPUT;
 	}
 
@@ -2418,7 +2439,8 @@ void CGameClientShell::SetExternalCamera(LTBOOL bExternal)
 
 LTBOOL CGameClientShell::UpdateAlternativeCamera()
 {
-	m_bLastAllowPlayerMovement = m_bAllowPlayerMovement;
+    // Only the input synchronization path advances m_bLastAllowPlayerMovement.
+    // A camera may change while UI state suppresses UpdatePlayerInfo entirely.
     m_bAllowPlayerMovement     = LTTRUE;
 
     HOBJECT hObj = LTNULL;
@@ -4553,6 +4575,27 @@ void CGameClientShell::OnMessage(uint8 messageID, HMESSAGEREAD hMessage)
 		}
 		break;
 
+		case MID_CINEMATIC_SKIP_DIALOGUE :
+		{
+			// Cancel client-owned character speech only on an accepted skip.
+			// Never stop music, ambient sounds, or all mixer voices.
+			if (!IsMultiplayerGame())
+			{
+				CSpecialFXList* pCharacters = m_sfxMgr.GetFXList(SFX_CHARACTER_ID);
+				if (pCharacters)
+				{
+					for (int i = 0; i < pCharacters->GetSize(); ++i)
+					{
+						CCharacterFX* pCharacter = static_cast<CCharacterFX*>((*pCharacters)[i]);
+						if (pCharacter)
+							pCharacter->StopDialoguePlayback();
+					}
+				}
+				m_InterfaceMgr.ClearSubtitle();
+			}
+		}
+		break;
+
 		case MID_PLAYER_EXITLEVEL :
 		{
 			HandleExitLevel(hMessage);
@@ -6604,7 +6647,7 @@ void CGameClientShell::FirstUpdate()
 
     m_bPanSky = (LTBOOL) g_pLTClient->GetServerConVarValueFloat("PanSky");
     m_fPanSkyOffsetX = g_pLTClient->GetServerConVarValueFloat("PanSkyOffsetX");
-    m_fPanSkyOffsetZ = g_pLTClient->GetServerConVarValueFloat("PanSkyOffsetX");
+    m_fPanSkyOffsetZ = g_pLTClient->GetServerConVarValueFloat("PanSkyOffsetZ");
     m_fPanSkyScaleX = g_pLTClient->GetServerConVarValueFloat("PanSkyScaleX");
     m_fPanSkyScaleZ = g_pLTClient->GetServerConVarValueFloat("PanSkyScaleZ");
 

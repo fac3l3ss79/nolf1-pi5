@@ -20,6 +20,7 @@
 #include "PlayerObj.h"
 #include "Character.h"
 #include "ObjectMsgs.h"
+#include "MsgIDs.h"
 
 #define ADD_DIALOGUE_PROP(num, group) \
 	ADD_REALPROP_FLAG(Delay##num, 0.0f, group)\
@@ -760,8 +761,17 @@ void CinematicTrigger::TriggerMsg(HOBJECT hSender, const char *pMsg)
 			}
 			else if (_stricmp(parse.m_Args[0], "SKIP") == 0)
 			{
-				if (m_bCanSkip)
+				if (m_bCanSkip && m_bOn)
 				{
+					// Notify the client before cleanup can remove the speaker's
+					// object. A per-character stop message may no longer resolve
+					// to a client object by the time the message queue is pumped.
+					if (m_hCamera)
+					{
+						HMESSAGEWRITE hStop = g_pLTServer->StartMessage(LTNULL, MID_CINEMATIC_SKIP_DIALOGUE);
+						if (hStop)
+							g_pLTServer->EndMessage2(hStop, MESSAGE_GUARANTEED);
+					}
 					HandleOff();
 				}
 			}
