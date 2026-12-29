@@ -77,7 +77,7 @@ class Body : public Prop
 
 		CAttachments*	GetAttachments() { return m_pAttachments; }
 
-		HOBJECT			GetHitBox()			const { return m_hHitBox; }
+		HOBJECT			GetHitBox()			const;
 
 		LTFLOAT			GetLifetime() { return m_fLifetime; }
 		LTFLOAT			GetStarttime() { return m_fStartTime; }
@@ -155,6 +155,7 @@ class Body : public Prop
 		LTVector			m_vDeathDir;
 		DamageType			m_eDamageType;
 		HOBJECT				m_hHitBox;
+        HOBJECT m_hHitBoxOwner; // transient, for safe destruction
 		HOBJECT				m_hWeaponItem;
 		HOBJECT				m_hChecker;
 

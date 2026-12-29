@@ -187,6 +187,7 @@ CCharacter::CCharacter() : GameBase(OT_MODEL)
     m_vLastVolumePos            = LTVector(0,0,0);
 
     m_hHitBox                   = LTNULL;
+    m_hHitBoxOwner              = LTNULL;
 
 	m_cSpears					= 0;
 
@@ -243,10 +244,10 @@ CCharacter::~CCharacter()
 	FREE_HSTRING(m_hstrHeadExtension);
 	FREE_HSTRING(m_hstrSpawnItem);
 
-	if (m_hHitBox)
-	{
-		g_pLTServer->RemoveObject(m_hHitBox);
-	}
+    // The host may clear m_hObject before the destructor. Never remove a
+    // recycled handle that points at another actor's hitbox or any other class.
+    if (CCharacterHitBox::ResolveOwned(m_hHitBox, m_hHitBoxOwner))
+        g_pLTServer->RemoveObject(m_hHitBox);
 
 	if ( m_LastFireInfo.hObject )
 	{
@@ -1291,6 +1292,7 @@ void CCharacter::Update()
 
 	// Make sure our hit box is in the correct position...
 
+    RepairHitBox();
 	UpdateHitBox();
 
 	// Update our animation
@@ -2465,14 +2467,14 @@ LTBOOL CCharacter::SetDims(LTVector* pvDims, LTBOOL bSetLargest)
 
 	// Update the dims of our hit box...
 
-	if (m_hHitBox)
+    if (HOBJECT hHitBox = GetHitBox())
 	{
 		// For now just make the hit box 20% larger than our dims...
 
         LTVector vHitDims = vNewDims;
 		vHitDims *= 1.2f;
 
-		g_pLTServer->SetObjectDims(m_hHitBox, &vHitDims);
+		g_pLTServer->SetObjectDims(hHitBox, &vHitDims);
 	}
 
 	return bRet;
@@ -2486,9 +2488,16 @@ LTBOOL CCharacter::SetDims(LTVector* pvDims, LTBOOL bSetLargest)
 //
 // ----------------------------------------------------------------------- //
 
+HOBJECT CCharacter::GetHitBox() const
+{
+    return CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject) ? m_hHitBox : LTNULL;
+}
+
 void CCharacter::CreateHitBox()
 {
-	if (m_hHitBox) return;
+    if (GetHitBox()) return;
+    m_hHitBox = LTNULL;
+    m_hHitBoxOwner = m_hObject;
 
     LTVector vPos;
 	g_pLTServer->GetObjectPos(m_hObject, &vPos);
@@ -2509,7 +2518,11 @@ void CCharacter::CreateHitBox()
 
 	m_hHitBox = pHitBox->m_hObject;
 
-	pHitBox->Init(m_hObject);
+    if (!pHitBox->Init(m_hObject))
+    {
+        g_pLTServer->RemoveObject(m_hHitBox);
+        m_hHitBox = LTNULL;
+    }
 }
 
 
@@ -2521,15 +2534,34 @@ void CCharacter::CreateHitBox()
 //
 // ----------------------------------------------------------------------- //
 
+void CCharacter::RepairHitBox()
+{
+    CCharacterHitBox* pHitBox = CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject);
+    if (!pHitBox && m_hObject && m_hHitBoxOwner == m_hObject)
+    {
+        // A lost/stale reference after save restore or object removal must
+        // never be cast or deleted. Reuse an existing owned box if possible.
+        // Recreate only live NPC boxes; leave player death/spectator flags
+        // and corpse interaction policy to their original code.
+        HOBJECT old = m_hHitBox;
+        m_hHitBox = CCharacterHitBox::FindOwned(m_hObject);
+        if (!m_hHitBox && IsAI(m_hObject) && !m_damage.IsDead() &&
+            (g_pLTServer->GetObjectFlags(m_hObject) & FLAG_RAYHIT))
+            CreateHitBox();
+        pHitBox = CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject);
+        if (old || pHitBox)
+            g_pLTServer->CPrint("[HITBOX] %s: %s invalid/missing hitbox",
+                g_pLTServer->GetObjectName(m_hObject), pHitBox ? "recovered" : "discarded");
+        // Scan only once for a missing box. Never repeatedly allocate or
+        // resurrect boxes for actors whose collision was disabled.
+        if (!pHitBox) m_hHitBoxOwner = LTNULL;
+    }
+}
+
 void CCharacter::UpdateHitBox()
 {
-	if (!m_hHitBox) return;
-
-	CCharacterHitBox* pHitBox = (CCharacterHitBox*) g_pLTServer->HandleToObject(m_hHitBox);
-	if (pHitBox)
-	{
-		pHitBox->Update();
-	}
+    if (CCharacterHitBox* pHitBox = CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject))
+        pHitBox->Update();
 }
 
 
@@ -2795,7 +2827,7 @@ void CCharacter::Save(HMESSAGEWRITE hWrite)
 
     m_listFootprints.Save(g_pLTServer, hWrite, FnSaveFootprintList);
 
-	g_pLTServer->WriteToLoadSaveMessageObject(hWrite, m_hHitBox);
+	g_pLTServer->WriteToLoadSaveMessageObject(hWrite, GetHitBox());
 
 	g_pLTServer->WriteToMessageFloat(hWrite, m_fBodyLifetime);
 	g_pLTServer->WriteToMessageByte(hWrite, m_bMoveToFloor);
@@ -2881,6 +2913,7 @@ void CCharacter::Load(HMESSAGEREAD hRead)
     m_listFootprints.Load(g_pLTServer, hRead, FnLoadFootprintList);
 
 	g_pLTServer->ReadFromLoadSaveMessageObject(hRead, &m_hHitBox);
+    m_hHitBoxOwner = m_hObject;
 
 	m_fBodyLifetime			= g_pLTServer->ReadFromMessageFloat(hRead);
 	m_bMoveToFloor			= g_pLTServer->ReadFromMessageByte(hRead);

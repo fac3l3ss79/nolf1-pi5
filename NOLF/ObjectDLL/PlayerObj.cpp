@@ -1906,8 +1906,8 @@ void CPlayerObj::PreMultiplayerInit()
 	uint32 dwFlags = g_pLTServer->GetObjectFlags(m_hObject);
 	g_pLTServer->SetObjectFlags(m_hObject, dwFlags & ~FLAG_VISIBLE & ~FLAG_RAYHIT & ~FLAG_TOUCH_NOTIFY);
 
-	dwFlags = g_pLTServer->GetObjectFlags(m_hHitBox);
-	g_pLTServer->SetObjectFlags(m_hHitBox, dwFlags & ~FLAG_RAYHIT & ~FLAG_TOUCH_NOTIFY);
+	dwFlags = g_pLTServer->GetObjectFlags(GetHitBox());
+	g_pLTServer->SetObjectFlags(GetHitBox(), dwFlags & ~FLAG_RAYHIT & ~FLAG_TOUCH_NOTIFY);
 }
 
 // ----------------------------------------------------------------------- //
@@ -2175,8 +2175,8 @@ void CPlayerObj::Reset()
 {
 	CCharacter::Reset();
 
-    uint32 dwFlags = g_pLTServer->GetObjectFlags(m_hHitBox);
-    g_pLTServer->SetObjectFlags(m_hHitBox, dwFlags | FLAG_RAYHIT | FLAG_TOUCH_NOTIFY);
+    uint32 dwFlags = g_pLTServer->GetObjectFlags(GetHitBox());
+    g_pLTServer->SetObjectFlags(GetHitBox(), dwFlags | FLAG_RAYHIT | FLAG_TOUCH_NOTIFY);
 
     LTFLOAT fHealthX = 1.0f;
     LTFLOAT fArmorX  = 1.0f;
@@ -2425,16 +2425,16 @@ void CPlayerObj::HandleDead(LTBOOL)
         uint32 dwFlags = g_pLTServer->GetObjectFlags(m_hObject);
         g_pLTServer->SetObjectFlags(m_hObject, dwFlags & ~FLAG_TOUCH_NOTIFY);
 
-        dwFlags = g_pLTServer->GetObjectFlags(m_hHitBox);
-        g_pLTServer->SetObjectFlags(m_hHitBox, dwFlags & ~FLAG_TOUCH_NOTIFY);
+        dwFlags = g_pLTServer->GetObjectFlags(GetHitBox());
+        g_pLTServer->SetObjectFlags(GetHitBox(), dwFlags & ~FLAG_TOUCH_NOTIFY);
 
         CCharacter::HandleDead(LTFALSE);
 
         dwFlags = g_pLTServer->GetObjectFlags(m_hObject);
         g_pLTServer->SetObjectFlags(m_hObject, dwFlags & ~FLAG_VISIBLE & ~FLAG_RAYHIT);
 
-        dwFlags = g_pLTServer->GetObjectFlags(m_hHitBox);
-        g_pLTServer->SetObjectFlags(m_hHitBox, dwFlags & ~FLAG_RAYHIT);
+        dwFlags = g_pLTServer->GetObjectFlags(GetHitBox());
+        g_pLTServer->SetObjectFlags(GetHitBox(), dwFlags & ~FLAG_RAYHIT);
 
 		// make sure progressive damage is reset
 		m_damage.ClearProgressiveDamage();
@@ -3661,7 +3661,7 @@ void CPlayerObj::BuildKeepAlives(ObjectList* pList)
 	// Build keep alives...
 
     g_pLTServer->AddObjectToList(pList, m_hObject);
-	g_pLTServer->AddObjectToList(pList, m_hHitBox);
+	if (HOBJECT hHitBox = GetHitBox()) g_pLTServer->AddObjectToList(pList, hHitBox);
 
     CWeapon* pWeapon = m_pAttachments ? ((CPlayerAttachments*)m_pAttachments)->GetWeapon() : LTNULL;
 	if (pWeapon)

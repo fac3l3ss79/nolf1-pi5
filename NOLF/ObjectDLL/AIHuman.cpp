@@ -1183,7 +1183,7 @@ void CAIHuman::UpdateAnimation()
 	LTVector vOffset = m_vTorsoPos - m_vPos;
 	vOffset.y = 0.0f;
 
-	CCharacterHitBox* pHitBox = (CCharacterHitBox*)g_pLTServer->HandleToObject(m_hHitBox);
+	CCharacterHitBox* pHitBox = CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject);
     if (pHitBox)
     {
         pHitBox->SetOffset(vOffset);

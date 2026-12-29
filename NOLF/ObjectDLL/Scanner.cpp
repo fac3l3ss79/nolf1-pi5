@@ -21,6 +21,8 @@
 #include "SurfaceFunctions.h"
 #include "VolumeBrushTypes.h"
 #include "ObjectMsgs.h"
+#include "CharacterHitBox.h"
+#include <cstdlib>
 
 // ----------------------------------------------------------------------- //
 //
@@ -91,6 +93,58 @@ LTBOOL CScanner::BodyFilterFn(HOBJECT hObj, void *pUserData)
 	return LiquidFilterFn(hObj, pUserData);
 }
 
+namespace
+{
+    // Use a query-local filter, not CAI's process-wide "current AI" handle.
+    // Hitboxes are auxiliary projectile proxies, not independent sight
+    // blockers. The target's own proxy can count as a hit when its model
+    // is not ray-collidable, but never let other proxies obscure the target.
+    struct ScannerRayContext
+    {
+        HOBJECT self;
+        HOBJECT target;
+        ObjectFilterFn filter;
+    };
+
+    LTBOOL ScannerRayFilter(HOBJECT hObj, void* pUserData)
+    {
+        ScannerRayContext* ctx = static_cast<ScannerRayContext*>(pUserData);
+        if (!ctx || !hObj || hObj == ctx->self) return LTFALSE;
+        if (hObj == ctx->target) return LTTRUE;
+        if (IsCharacterHitBox(hObj))
+        {
+            if (!ctx->target ||
+                (g_pLTServer->GetObjectFlags(ctx->target) & (FLAG_SOLID | FLAG_RAYHIT)))
+                return LTFALSE;
+            CCharacterHitBox* box = static_cast<CCharacterHitBox*>(g_pLTServer->HandleToObject(hObj));
+            return box && box->GetModelObject() == ctx->target ? LTTRUE : LTFALSE;
+        }
+        return ctx->filter ? ctx->filter(hObj, LTNULL) : LTTRUE;
+    }
+
+    bool ScannerHitTarget(HOBJECT hit, HOBJECT target)
+    {
+        if (!hit || !target) return false;
+        if (hit == target) return true;
+        if (!IsCharacterHitBox(hit)) return false;
+        CCharacterHitBox* box = static_cast<CCharacterHitBox*>(g_pLTServer->HandleToObject(hit));
+        return box && box->GetModelObject() == target;
+    }
+
+    bool ScannerTrace()
+    {
+        static const bool enabled = std::getenv("LT_SECURITYCAMTRACE") != nullptr;
+        return enabled;
+    }
+
+    const char* ScannerName(HOBJECT hObj)
+    {
+        if (!hObj) return "<none>";
+        const char* name = g_pLTServer->GetObjectName(hObj);
+        return (name && *name) ? name : "<unnamed>";
+    }
+}
+
 // ----------------------------------------------------------------------- //
 //
 //	ROUTINE:	CScanner::CScanner()
@@ -101,6 +155,7 @@ LTBOOL CScanner::BodyFilterFn(HOBJECT hObj, void *pUserData)
 
 CScanner::CScanner() : Prop()
 {
+	m_fNextSightTrace = 0.0f;
 	m_fFOV				= 0.0f;
 	m_fVisualRange		= 1000.0f;
     m_nPlayerTeamFilter = 0;
@@ -330,7 +385,16 @@ CScanner::DetectState CScanner::UpdateDetect()
 					SetLastDetectedDeathPos(pScene->GetPosition());
 				}
 
-				SendTriggerMsgToObjects(this, m_hstrSpotTarget, m_hstrSpotMessage);
+				LTBOOL sent = SendTriggerMsgToObjects(this, m_hstrSpotTarget, m_hstrSpotMessage);
+                if (ScannerTrace())
+                {
+                    const char* target = m_hstrSpotTarget ? g_pLTServer->GetStringData(m_hstrSpotTarget) : "<none>";
+                    const char* message = m_hstrSpotMessage ? g_pLTServer->GetStringData(m_hstrSpotMessage) : "<none>";
+                    g_pLTServer->CPrint("[SCAN] t=%.2f %s DETECTED %s target='%s' message='%s' sent=%d",
+                        g_pLTServer->GetTime(), ScannerName(m_hObject),
+                        pChar ? ScannerName(pChar->m_hObject) : "body",
+                        target, message, (int)sent);
+                }
 
                 m_bCanProcessDetection = LTFALSE;
 			}
@@ -424,48 +488,59 @@ LTBOOL CScanner::CanSeeObject(ObjectFilterFn ofn, HOBJECT hObject)
 
     LTVector vPos;
     g_pLTServer->GetObjectPos(hObject, &vPos);
+    const LTVector scanPos = GetScanPosition();
+    LTVector vDir = vPos - scanPos;
+    const LTFLOAT distanceSq = VEC_MAGSQR(vDir);
 
-    LTVector vDir;
-	vDir = vPos - GetScanPosition();
+    const float now = g_pLTServer->GetTime();
+    const bool trace = ScannerTrace() && IsPlayer(hObject) &&
+        (now >= m_fNextSightTrace || now < m_fNextSightTrace - 1.0f);
+    if (trace) m_fNextSightTrace = now + 1.0f;
 
-	if (VEC_MAGSQR(vDir) >= m_fVisualRange)
-	{
+    if (distanceSq >= m_fVisualRange)
+    {
+        if (trace)
+            g_pLTServer->CPrint("[SCAN] t=%.2f %s range reject dist=%.1f limit=%.1f",
+                now, ScannerName(m_hObject), sqrtf(distanceSq), sqrtf(m_fVisualRange));
         return LTFALSE;
-	}
+    }
 
-	vDir.Norm();
-
+    // Keep the level's authored FOV and range. Only the ray origin changes
+    // for wall-mounted cameras; other scanners keep their normal origin.
+    if (distanceSq > 0.000001f) vDir.Norm();
     LTRotation rRot = GetScanRotation();
-
     LTVector vUp, vRight, vForward;
     g_pLTServer->GetRotationVectors(&rRot, &vUp, &vRight, &vForward);
-
-    LTFLOAT fDp = vDir.Dot(vForward);
-
-	if (fDp < m_fFOV)
-	{
+    const LTFLOAT fDp = distanceSq > 0.000001f ? vDir.Dot(vForward) : 1.0f;
+    if (fDp < m_fFOV)
+    {
+        if (trace)
+            g_pLTServer->CPrint("[SCAN] t=%.2f %s FOV reject dist=%.1f dot=%.3f limit=%.3f fwd=(%.2f %.2f %.2f)",
+                now, ScannerName(m_hObject), sqrtf(distanceSq), fDp, m_fFOV,
+                vForward.x, vForward.y, vForward.z);
         return LTFALSE;
-	}
+    }
 
-	// See if we can see the position in question
+    ScannerRayContext ctx = { m_hObject, hObject, ofn };
+    IntersectQuery query;
+    IntersectInfo info;
+    query.m_From = GetScanRayPosition();
+    query.m_To = vPos;
+    query.m_Flags = INTERSECT_OBJECTS | IGNORE_NONSOLID;
+    query.m_FilterFn = ScannerRayFilter;
+    query.m_pUserData = &ctx;
+    const LTBOOL hit = g_pLTServer->IntersectSegment(&query, &info);
+    const bool visible = hit && ScannerHitTarget(info.m_hObject, hObject);
 
-	IntersectQuery IQuery;
-	IntersectInfo IInfo;
+    if (trace)
+        g_pLTServer->CPrint("[SCAN] t=%.2f %s %s dist=%.1f dot=%.3f/%.3f origin=(%.1f %.1f %.1f) ray=(%.1f %.1f %.1f)->(%.1f %.1f %.1f) hit='%s' at (%.1f %.1f %.1f) focus=%.2f",
+            now, ScannerName(m_hObject), visible ? "visible" : "blocked/miss",
+            sqrtf(distanceSq), fDp, m_fFOV, scanPos.x, scanPos.y, scanPos.z,
+            query.m_From.x, query.m_From.y, query.m_From.z, vPos.x, vPos.y, vPos.z,
+            hit ? ScannerName(info.m_hObject) : "<miss>",
+            info.m_Point.x, info.m_Point.y, info.m_Point.z, GetFocusTime());
 
-	VEC_COPY(IQuery.m_From, GetScanPosition());
-	VEC_COPY(IQuery.m_To, vPos);
-	IQuery.m_Flags	  = INTERSECT_OBJECTS | IGNORE_NONSOLID;
-	IQuery.m_FilterFn = ofn;
-
-    if (g_pLTServer->IntersectSegment(&IQuery, &IInfo))
-	{
-		if (IInfo.m_hObject == hObject)
-		{
-            return LTTRUE;
-		}
-	}
-
-    return LTFALSE;
+    return visible ? LTTRUE : LTFALSE;
 }
 
 // ----------------------------------------------------------------------- //
@@ -505,10 +580,12 @@ LTBOOL CScanner::CanSeePos(ObjectFilterFn ofn, const LTVector& vPos)
 	IntersectQuery IQuery;
 	IntersectInfo IInfo;
 
-	VEC_COPY(IQuery.m_From, GetScanPosition());
+	VEC_COPY(IQuery.m_From, GetScanRayPosition());
 	VEC_COPY(IQuery.m_To, vPos);
 	IQuery.m_Flags	  = INTERSECT_OBJECTS | IGNORE_NONSOLID;
-	IQuery.m_FilterFn = ofn;
+	ScannerRayContext ctx = { m_hObject, LTNULL, ofn };
+	IQuery.m_FilterFn = ScannerRayFilter;
+	IQuery.m_pUserData = &ctx;
 
     if (!g_pLTServer->IntersectSegment(&IQuery, &IInfo))
 	{

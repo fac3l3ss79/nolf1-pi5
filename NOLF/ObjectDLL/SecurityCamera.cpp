@@ -21,6 +21,8 @@
 #include "CVarTrack.h"
 #include "ServerButeMgr.h"
 #include "GameServerShell.h"
+#include <cmath>
+#include <cstdlib>
 
 extern CServerButeMgr* g_pServerButeMgr;
 extern CGameServerShell* g_pGameServerShell;
@@ -106,6 +108,7 @@ SecurityCamera::SecurityCamera() : CScanner()
 
     m_bDisabled         = LTFALSE;
 	m_bTripped			= LTFALSE;
+    m_fNextCameraTrace = 0.0f;
 
 	m_dwUsrFlgs |= USRFLG_GADGET_CAMERA_DISABLER;
 }
@@ -460,6 +463,21 @@ LTBOOL SecurityCamera::Update()
 {
 	State eStatePrevious = m_eState;
 
+    static const bool trace = std::getenv("LT_SECURITYCAMTRACE") != nullptr;
+    if (trace)
+    {
+        const float now = g_pLTServer->GetTime();
+        if (now >= m_fNextCameraTrace || now < m_fNextCameraTrace - 2.0f)
+        {
+            m_fNextCameraTrace = now + 2.0f;
+            g_pLTServer->CPrint("[SECURITYCAM] t=%.2f %s state=%d disabled=%d tripped=%d yaw=%.3f rate=%.3f range=%.1f fovDot=%.3f focus=%.2f canDetect=%d light=%d",
+                now, g_pLTServer->GetObjectName(m_hObject), (int)m_eState,
+                (int)m_bDisabled, (int)m_bTripped, m_fYaw, m_fYawSpeed,
+                sqrtf(m_fVisualRange), m_fFOV, GetFocusTime(), (int)m_bCanProcessDetection,
+                m_hLight ? 1 : 0);
+        }
+    }
+
 	if (m_bTripped)
 	{
 		UpdateFlashingLight();
@@ -697,6 +715,25 @@ CScanner::DetectState SecurityCamera::UpdateDetect()
 //	PURPOSE:	Get the scan rotation (just use our yaw value)
 //
 // ----------------------------------------------------------------------- //
+
+// The model pivot can be embedded in the wall supporting the camera.
+// Cast from its existing front indicator socket, evaluated in world space
+// at the current rotation. Do not advance arbitrary distances through walls.
+LTVector SecurityCamera::GetScanRayPosition()
+{
+    const LTVector origin = GetScanPosition();
+    HMODELSOCKET socket;
+    LTransform transform;
+    if (g_pModelLT &&
+        g_pModelLT->GetSocket(m_hObject, "Light", socket) == LT_OK &&
+        g_pModelLT->GetSocketTransform(m_hObject, socket, transform, LTTRUE) == LT_OK)
+    {
+        if (std::isfinite(transform.m_Pos.x) && std::isfinite(transform.m_Pos.y) &&
+            std::isfinite(transform.m_Pos.z))
+            return transform.m_Pos;
+    }
+    return origin;
+}
 
 LTRotation SecurityCamera::GetScanRotation()
 {

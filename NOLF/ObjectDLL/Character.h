@@ -267,7 +267,7 @@ class CCharacter : public GameBase
 
 		virtual const char* GetHeadSkinFilename() const { return g_pModelButeMgr->GetHeadSkinFilename(m_eModelId, m_eModelStyle, g_pLTServer->GetStringData(m_hstrHeadExtension)); }
 
-		HOBJECT			GetHitBox()			const { return m_hHitBox; }
+		HOBJECT			GetHitBox()			const;
 		HOBJECT			GetLastDamager()	const { return m_damage.GetLastDamager(); }
 
 		void			SetBlinking(LTBOOL bBlinking);
@@ -404,6 +404,7 @@ class CCharacter : public GameBase
 
 		virtual void	CreateHitBox();
 		virtual void	UpdateHitBox();
+        void RepairHitBox();
 
 		virtual void	CreateSpecialFX(LTBOOL bUpdateClients=LTFALSE);
 		virtual void	PreCreateSpecialFX(CHARCREATESTRUCT& cs) {};
@@ -491,6 +492,7 @@ class CCharacter : public GameBase
         LTVector			m_vLastVolumePos;
 
 		HOBJECT				m_hHitBox;						// Used to calculate weapon impacts
+        HOBJECT m_hHitBoxOwner; // transient original owner, also valid during destructor
 
 		LTBOOL				m_bShortRecoiling;				// Are we doing a short recoil?
 

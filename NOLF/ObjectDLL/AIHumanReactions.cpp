@@ -11,120 +11,105 @@
   
 static char s_szTrigger[1024];
 
+// A sense stimulus is an engine object handle. For ally death it is the
+// Body (CharacterMgr::UpdateSenseInList), NOT the embedded CDeathScene.
+// Resolve the correct type before accessing any object-specific fields.
+static BaseClass* ResolveReactionObject(HOBJECT hObject)
+{
+    if (!hObject || !g_pLTServer->GetObjectClass(hObject)) return LTNULL;
+    BaseClass* pObject = g_pLTServer->HandleToObject(hObject);
+    return pObject && pObject->m_hObject == hObject ? pObject : LTNULL;
+}
+
+static Body* ResolveReactionBody(HOBJECT hObject)
+{
+    if (!hObject || !IsBody(hObject)) return LTNULL;
+    return static_cast<Body*>(ResolveReactionObject(hObject));
+}
+
 HOBJECT GetEnemyTargetObject(CAISense* pAISense)
 {
-	HOBJECT hTarget = LTNULL;
+    if (!pAISense || !pAISense->GetAI()) return LTNULL;
 
-	switch ( pAISense->GetType() )
-	{
-		case stHearEnemyWeaponFire:
-		case stHearEnemyWeaponImpact:
-		case stSeeEnemy:
-		case stSeeEnemyFootprint:
-		case stSeeEnemyFlashlight:
-		case stHearEnemyFootstep:
-		case stHearEnemyDisturbance:
-		case stHearAllyWeaponFire:
-		{
-			hTarget = pAISense->GetStimulus();
-		}
-		break;
+    HOBJECT hTarget = LTNULL;
+    const HOBJECT hStimulus = pAISense->GetStimulus();
+    switch (pAISense->GetType())
+    {
+        case stHearEnemyWeaponFire:
+        case stHearEnemyWeaponImpact:
+        case stSeeEnemy:
+        case stSeeEnemyFootprint:
+        case stSeeEnemyFlashlight:
+        case stHearEnemyFootstep:
+        case stHearEnemyDisturbance:
+        case stHearAllyWeaponFire:
+            hTarget = hStimulus;
+            break;
 
-		case stSeeAllyDeath:
-		case stHearAllyDeath:
-		{
-			CDeathScene* pDeathScene = (CDeathScene*)g_pLTServer->HandleToObject(pAISense->GetStimulus());
-			if ( pDeathScene->GetObject() )
-			{
-				Body* pBody = (Body*)g_pLTServer->HandleToObject(pDeathScene->GetObject());
-				hTarget = pBody->GetLastDamager();
-			}
-		}
-		break;
+        case stSeeAllyDeath:
+        case stHearAllyDeath:
+            if (Body* pBody = ResolveReactionBody(hStimulus))
+                hTarget = pBody->GetLastDamager();
+            break;
 
-		case stHearAllyPain:
-		{
-			CCharacter* pCharacter = (CCharacter*)g_pLTServer->HandleToObject(pAISense->GetStimulus());
-			hTarget = pCharacter->GetLastDamager();
-		}
-		break;
-	}
+        case stHearAllyPain:
+            if (hStimulus && IsCharacter(hStimulus))
+            {
+                CCharacter* pCharacter =
+                    static_cast<CCharacter*>(ResolveReactionObject(hStimulus));
+                if (pCharacter) hTarget = pCharacter->GetLastDamager();
+            }
+            break;
+    }
 
-	if ( !hTarget || (hTarget == pAISense->GetAI()->GetObject()) )
-	{
-		if ( BAD == pAISense->GetAI()->GetCharacterClass() )
-		{
-			g_pLTServer->CPrint("Danger, could not resolve target properly, using player.");
-			return g_pCharacterMgr->FindPlayer()->m_hObject;
-		}
-		else
-		{
-			g_pLTServer->CPrint("Danger, could not resolve target properly, using NULL.");
-			return LTNULL;
-		}
-	}
-	else
-	{
-		return hTarget;
-	}
+    // The attacker can have been deleted, even while the body persists.
+    if (hTarget != pAISense->GetAI()->GetObject() && ResolveReactionObject(hTarget))
+        return hTarget;
+
+    // Preserve the original fallback for BAD-aligned AI, but allow a world
+    // without a player (loading, level transition, or death/respawn).
+    if (BAD == pAISense->GetAI()->GetCharacterClass() && g_pCharacterMgr)
+    {
+        CPlayerObj* pPlayer = g_pCharacterMgr->FindPlayer();
+        if (pPlayer && ResolveReactionObject(pPlayer->m_hObject))
+        {
+            g_pLTServer->CPrint("Danger, could not resolve target properly, using player.");
+            return pPlayer->m_hObject;
+        }
+    }
+
+    g_pLTServer->CPrint("Danger, could not resolve target properly, using NULL.");
+    return LTNULL;
 }
 
 const char* GetEnemyTargetName(CAISense* pAISense)
 {
-	HOBJECT hTarget = LTNULL;
+    const HOBJECT hTarget = GetEnemyTargetObject(pAISense);
+    const char* szName = hTarget ? g_pLTServer->GetObjectName(hTarget) : LTNULL;
+    return szName && *szName ? szName : "noone";
+}
 
-	switch ( pAISense->GetType() )
-	{
-		case stHearEnemyWeaponFire:
-		case stHearEnemyWeaponImpact:
-		case stSeeEnemy:
-		case stSeeEnemyFootprint:
-		case stSeeEnemyFlashlight:
-		case stHearEnemyFootstep:
-		case stHearEnemyDisturbance:
-		case stHearAllyWeaponFire:
-		{
-			hTarget = pAISense->GetStimulus();
-		}
-		break;
+// Keep the authored CHECKBODY reactions (including SEARCH), but a removed
+// or unnamed corpse cannot be addressed by name. Become alert in that case.
+static void FormatCheckBodyReaction(CAISense* pAISense, LTBOOL bIndividual,
+                                    LTBOOL bSearch)
+{
+    const HOBJECT hBody = pAISense ? pAISense->GetStimulus() : LTNULL;
+    const char* szBody = ResolveReactionBody(hBody) ?
+        g_pLTServer->GetObjectName(hBody) : LTNULL;
+    const char* szFirstSound = bIndividual ? "TRUE" : "FALSE";
 
-		case stSeeAllyDeath:
-		case stHearAllyDeath:
-		{
-			CDeathScene* pDeathScene = (CDeathScene*)g_pLTServer->HandleToObject(pAISense->GetStimulus());
-			if ( pDeathScene->GetObject() )
-			{
-				Body* pBody = (Body*)g_pLTServer->HandleToObject(pDeathScene->GetObject());
-				hTarget = pBody->GetLastDamager();
-			}
-		}
-		break;
+    if (!szBody || !*szBody)
+    {
+        snprintf(s_szTrigger, sizeof(s_szTrigger), "AWARE FIRSTSOUND=%s", szFirstSound);
+        return;
+    }
 
-		case stHearAllyPain:
-		{
-			CCharacter* pCharacter = (CCharacter*)g_pLTServer->HandleToObject(pAISense->GetStimulus());
-			hTarget = pCharacter->GetLastDamager();
-		}
-		break;
-	}
-
-	if ( !hTarget || (hTarget == pAISense->GetAI()->GetObject()) )
-	{
-		if ( BAD == pAISense->GetAI()->GetCharacterClass() )
-		{
-			g_pLTServer->CPrint("Danger, could not resolve target properly, using player.");
-			return "Player";
-		}
-		else
-		{
-			g_pLTServer->CPrint("Danger, could not resolve target properly, using no one.");
-			return "noone";
-		}
-	}
-	else
-	{
-		return g_pLTServer->GetObjectName(hTarget);
-	}
+    const int n = snprintf(s_szTrigger, sizeof(s_szTrigger),
+        "TARGET (%s);CHECKBODY BODY=(%s)%s FIRSTSOUND=%s",
+        GetEnemyTargetName(pAISense), szBody, bSearch ? " SEARCH=TRUE" : "", szFirstSound);
+    if (n < 0 || static_cast<size_t>(n) >= sizeof(s_szTrigger))
+        snprintf(s_szTrigger, sizeof(s_szTrigger), "AWARE FIRSTSOUND=%s", szFirstSound);
 }
 
 // ----------------------------------------------------------------------- //
@@ -224,7 +209,7 @@ void CAIHuman::HitSwitch(CAISense* pAISense, LTBOOL bIndividual)
 			CAINode* pAINode = g_pAINodeMgr->FindNearestUseObject(m_vPos, "Switch");
 			if ( !pAINode )
 			{
-				sprintf(s_szTrigger, "TARGET (%s);ATTACK %s", ::GetEnemyTargetName(pAISense));
+				sprintf(s_szTrigger, "TARGET (%s);ATTACK FIRSTSOUND=%s", ::GetEnemyTargetName(pAISense), bIndividual ? "TRUE" : "FALSE");
 			}
 			else
 			{
@@ -876,8 +861,7 @@ void CAIHuman::InvestigateAndSearch(CAISense* pAISense, LTBOOL bIndividual)
 		case stSeeAllyDeath:
 		case stHearAllyDeath:
 		{
-			HOBJECT hBody = pAISense->GetStimulus();
-			sprintf(s_szTrigger, "TARGET (%s);CHECKBODY BODY=(%s) SEARCH=TRUE FIRSTSOUND=%s", ::GetEnemyTargetName(pAISense), g_pLTServer->GetObjectName(hBody), bIndividual ? "TRUE" : "FALSE");
+			FormatCheckBodyReaction(pAISense, bIndividual, LTTRUE);
 		}
 		break;
 
@@ -915,8 +899,7 @@ void CAIHuman::InvestigateAndStay(CAISense* pAISense, LTBOOL bIndividual)
 		case stSeeAllyDeath:
 		case stHearAllyDeath:
 		{
-			HOBJECT hBody = pAISense->GetStimulus();
-			sprintf(s_szTrigger, "TARGET (%s);CHECKBODY BODY=(%s) FIRSTSOUND=%s", ::GetEnemyTargetName(pAISense), g_pLTServer->GetObjectName(hBody), bIndividual ? "TRUE" : "FALSE");
+			FormatCheckBodyReaction(pAISense, bIndividual, LTFALSE);
 		}
 		break;
 
@@ -955,8 +938,7 @@ void CAIHuman::InvestigateAndReturn(CAISense* pAISense, LTBOOL bIndividual)
 		case stSeeAllyDeath:
 		case stHearAllyDeath:
 		{
-			HOBJECT hBody = pAISense->GetStimulus();
-			sprintf(s_szTrigger, "TARGET (%s);CHECKBODY BODY=(%s) FIRSTSOUND=%s", ::GetEnemyTargetName(pAISense), g_pLTServer->GetObjectName(hBody), bIndividual ? "TRUE" : "FALSE");
+			FormatCheckBodyReaction(pAISense, bIndividual, LTFALSE);
 		}
 		break;
 
@@ -1020,14 +1002,13 @@ void CAIHuman::AppendReturnString()
 
 void CAIHuman::DoReaction(HSTRING hstrReaction, CAISense* pAISense, LTBOOL bIndividual)
 {
-	if ( !hstrReaction ) return;
+	if (!hstrReaction || !pAISense) return;
+    char* szReaction = g_pLTServer->GetStringData(hstrReaction);
+    if (!szReaction || !*szReaction) return;
 
 	sprintf(s_szTrigger, "PING");
 
-	g_pLTServer->CPrint("%s doing reaction \"%s\" to %s %s", GetName(), g_pLTServer->GetStringData(hstrReaction), pAISense->GetName(), pAISense->GetOutcome() == soFalseStimulation ? "(false alarm)" : "");
-
-    char* szReaction = g_pLTServer->GetStringData(hstrReaction);
-	_ASSERT(szReaction);
+	g_pLTServer->CPrint("%s doing reaction \"%s\" to %s %s", GetName(), szReaction, pAISense->GetName(), pAISense->GetOutcome() == soFalseStimulation ? "(false alarm)" : "");
 
 	if ( !_stricmp(szReaction, c_szNoReaction) )
 		return;
@@ -1117,7 +1098,7 @@ void CAIHuman::DoReaction(HSTRING hstrReaction, CAISense* pAISense, LTBOOL bIndi
 	{
 		// If it doesn't match one of these, it must be a command
 
-        sprintf(s_szTrigger, g_pLTServer->GetStringData(hstrReaction));
+        snprintf(s_szTrigger, sizeof(s_szTrigger), "%s", szReaction);
 	}
 
 	DidReaction(pAISense, bIndividual);

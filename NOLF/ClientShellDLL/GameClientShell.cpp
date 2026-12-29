@@ -805,6 +805,20 @@ LTBOOL CGameClientShell::PreChangeGameState(GameState eNewState)
 {
 	switch (eNewState)
 	{
+		case GS_FAILURE :
+		{
+			// Run the same visual cleanup for a scripted mission failure as
+			// for a death. The failure UI must not inherit the world camera.
+			ClearScreenTint();
+			HandleZoomChange(m_weaponModel.GetWeaponId(), LTTRUE);
+			EndZoom();
+			m_InterfaceMgr.EndUnderwater();
+			m_LightScaleMgr.Disable();
+			if (m_bUsingExternalCamera)
+				TurnOffAlternativeCamera(CT_FULLSCREEN);
+		}
+		break;
+
 		case GS_FOLDER :
 		{
 			if (m_bUsingExternalCamera)
@@ -5883,6 +5897,12 @@ void CGameClientShell::HandleExitLevel(int argc, char **argv)
 
 void CGameClientShell::HandleExitLevel(HMESSAGEREAD hMessage)
 {
+	// Do not let a late exit message replace an already failed mission.
+	if (GetGameType() == SINGLE &&
+		(m_InterfaceMgr.GetGameState() == GS_FAILURE ||
+		 m_InterfaceMgr.GetCurrentFolder() == FOLDER_ID_FAILURE))
+		return;
+
 	if (GetGameType() != SINGLE)
 	{
 		m_eLevelEnd = (LevelEnd)g_pLTClient->ReadFromMessageByte(hMessage);
@@ -8855,13 +8875,7 @@ void CGameClientShell::HandleWeaponDisable(LTBOOL bDisabled)
 
 void CGameClientShell::HandleMissionFailed()
 {
-	ClearScreenTint();
-    HandleZoomChange(m_weaponModel.GetWeaponId(), LTTRUE);
-	EndZoom();
-	m_InterfaceMgr.EndUnderwater();
-
-	m_InterfaceMgr.ForceScreenFadeIn(g_vtScreenFadeInTime.GetFloat());
-
+	// Both death and scripted failure now use the GS_FAILURE entry cleanup.
 	m_InterfaceMgr.MissionFailed(IDS_YOUWEREKILLED);
 }
 

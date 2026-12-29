@@ -15,6 +15,8 @@ The upstream Metal renderer has been adapted to OpenGL ES 3.1 for the VideoCore 
 - Improved model lighting, translucency, scripted brush colour/indicator lights, environmental reflections and additive flares.
 - More reliable mouse capture, movement unlock, interaction feedback and paginated intelligence messages.
 - Improved dialogue skipping, attachment visibility/transforms, and character animation cross-fades.
+- More robust character hitbox ownership and restoration, death reactions and mission-failure recovery.
+- Security-camera line-of-sight and detection timing repairs, preserving authored difficulty settings.
 - Time-based BSP texture panning for level-authored scrolling surfaces; retains GPU caching for static geometry.
 - Optional VideoCore-friendly skinning, planar-reflection scaling, filtering/MSAA, atmospheric effects, particle ordering and spatial audio controls.
 - Native graphical launcher (`launch-rpi5.py`) alongside the existing shell launcher.

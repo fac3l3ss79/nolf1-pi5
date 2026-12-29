@@ -48,6 +48,11 @@ class CCharacterHitBox : public GameBase
 		virtual ~CCharacterHitBox();
 
         LTBOOL Init(HOBJECT hModel);
+        // HOBJECTs are opaque, and an address can be reused after deletion.
+        // Never cast a handle until both class and reverse ownership match.
+        static CCharacterHitBox* ResolveOwned(HOBJECT hBox, HOBJECT hOwner);
+        static HOBJECT FindOwned(HOBJECT hOwner);
+        LTBOOL HasValidOwner() const;
         void  SetOffset(LTVector vOffset) { m_vOffset = vOffset; }
 
 		void  Update();
@@ -90,6 +95,7 @@ class CCharacterHitBox : public GameBase
 
 		LTBOOL m_bCanActivate;
         LTBOOL m_bCoverPoseBounds; // derived; not part of save data
+        float m_fNextHitBoxTrace; // diagnostic only, never serialized
 
 		void CreateNodeRadiusModels();
 		void RemoveNodeRadiusModels();

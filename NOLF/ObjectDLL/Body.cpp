@@ -67,6 +67,7 @@ Body::Body() : Prop()
  	m_eModelNodeLastHit = eModelNodeInvalid;
 	m_pAttachments  = LTNULL;
     m_hHitBox       = LTNULL;
+    m_hHitBoxOwner  = LTNULL;
 
 	m_eBodyState	= eBodyStateNormal;
     m_pState        = LTNULL;
@@ -101,10 +102,8 @@ Body::~Body()
 
 	g_pCharacterMgr->RemoveDeathScene(&m_DeathScene);
 
-	if (m_hHitBox)
-	{
+    if (CCharacterHitBox::ResolveOwned(m_hHitBox, m_hHitBoxOwner))
         g_pLTServer->RemoveObject(m_hHitBox);
-	}
 
 	if ( m_hChecker )
 	{
@@ -739,9 +738,16 @@ void Body::FacePos(const LTVector& vTargetPos)
 //
 // ----------------------------------------------------------------------- //
 
+HOBJECT Body::GetHitBox() const
+{
+    return CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject) ? m_hHitBox : LTNULL;
+}
+
 void Body::CreateHitBox(const BODYINITSTRUCT& bi)
 {
-	if (m_hHitBox) return;
+    if (GetHitBox()) return;
+    m_hHitBox = LTNULL;
+    m_hHitBoxOwner = m_hObject;
 
 	LTVector vPos;
     g_pLTServer->GetObjectPos(m_hObject, &vPos);
@@ -762,7 +768,12 @@ void Body::CreateHitBox(const BODYINITSTRUCT& bi)
 
 	m_hHitBox = pHitBox->m_hObject;
 
-	pHitBox->Init(m_hObject);
+    if (!pHitBox->Init(m_hObject))
+    {
+        g_pLTServer->RemoveObject(m_hHitBox);
+        m_hHitBox = LTNULL;
+        return;
+    }
 	pHitBox->SetCanActivate(LTFALSE);
 
 	if (m_hHitBox)
@@ -828,7 +839,7 @@ void Body::Update()
 
 		if (m_hHitBox)
 		{
-			CCharacterHitBox* pHitBox = (CCharacterHitBox*) g_pLTServer->HandleToObject(m_hHitBox);
+			CCharacterHitBox* pHitBox = CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject);
 			if ( pHitBox )
 			{
 				// For now just make the hit box 50% larger than our dims...
@@ -895,13 +906,16 @@ void Body::Update()
 
 void Body::UpdateHitBox()
 {
-	if ( !m_hHitBox ) return;
-
-    CCharacterHitBox* pHitBox = (CCharacterHitBox*) g_pLTServer->HandleToObject(m_hHitBox);
-	if ( pHitBox )
-	{
-		pHitBox->Update();
-	}
+    CCharacterHitBox* pHitBox = CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject);
+    if (!pHitBox && m_hObject && m_hHitBoxOwner == m_hObject)
+    {
+        // Restore only an existing owned corpse box; do not make formerly
+        // non-interactive bodies active or change their authored dimensions.
+        m_hHitBox = CCharacterHitBox::FindOwned(m_hObject);
+        pHitBox = CCharacterHitBox::ResolveOwned(m_hHitBox, m_hObject);
+        if (!pHitBox) m_hHitBoxOwner = LTNULL;
+    }
+    if (pHitBox) pHitBox->Update();
 }
 
 // ----------------------------------------------------------------------- //
@@ -1052,7 +1066,7 @@ void Body::Save(HMESSAGEWRITE hWrite, uint32 dwSaveFlags)
 	}
 
 	SAVE_DWORD(m_eBodyStatePrevious);
-	SAVE_HOBJECT(m_hHitBox);
+	SAVE_HOBJECT(GetHitBox());
 	SAVE_VECTOR(m_vColor);
 	SAVE_VECTOR(m_vDeathDir);
 	SAVE_FLOAT(m_fStartTime);
@@ -1111,6 +1125,7 @@ void Body::Load(HMESSAGEREAD hRead, uint32 dwLoadFlags)
 
 	LOAD_DWORD_CAST(m_eBodyStatePrevious, BodyState);
 	LOAD_HOBJECT(m_hHitBox);
+    m_hHitBoxOwner = m_hObject;
 	LOAD_VECTOR(m_vColor);
 	LOAD_VECTOR(m_vDeathDir);
 	LOAD_FLOAT(m_fStartTime);

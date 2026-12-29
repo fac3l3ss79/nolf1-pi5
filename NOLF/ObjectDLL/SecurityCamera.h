@@ -55,6 +55,7 @@ class SecurityCamera : public CScanner
 		void	UpdateSounds(State eStatePrevious);
 
 		virtual DetectState UpdateDetect();
+        virtual LTVector GetScanRayPosition();
         virtual LTRotation GetScanRotation();
 
         virtual LTFLOAT  GetFocusTime();
@@ -100,6 +101,7 @@ class SecurityCamera : public CScanner
 		LTBOOL		m_bTripped;
 
 		CTimer		m_LightTimer;
+        LTFLOAT m_fNextCameraTrace; // diagnostic only; not serialized
 
 	private :
 

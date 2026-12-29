@@ -478,7 +478,7 @@ void CProjectile::HandleTouch(HOBJECT hObj)
 	if (IsCharacterHitBox(hObj))
 	{
         pHitBox = (CCharacterHitBox*)g_pLTServer->HandleToObject(hObj);
-		if (!pHitBox) return;
+		if (!pHitBox || !pHitBox->HasValidOwner()) return;
 
 		if (pHitBox->GetModelObject() == m_hFiredFrom) return;
 	}
@@ -977,6 +977,7 @@ LTBOOL DoVectorFilterFn(HOBJECT hObj, void *pUserData)
 		if (IsCharacterHitBox(hObj))
 		{
             CCharacterHitBox *pCharHitBox = (CCharacterHitBox*) g_pLTServer->HandleToObject(hObj);
+            if (!pCharHitBox || !pCharHitBox->HasValidOwner()) return LTFALSE;
 			if (pCharHitBox)
 			{
 				// Make sure we don't hit ourself...

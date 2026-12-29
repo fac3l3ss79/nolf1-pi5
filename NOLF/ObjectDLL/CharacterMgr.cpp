@@ -509,7 +509,7 @@ CCharacter* CCharacterMgr::CanSeeEnemyInList(CScanner* pScanner, CTList<CCharact
 		pChar = *pCur;
 		if (pChar && !pChar->IsDead())
 		{
-			if ( pScanner->CanSeeObject(CAI::DefaultFilterFn, pChar->m_hObject) )
+			if ( pScanner->CanSeeObject(CScanner::DefaultFilterFn, pChar->m_hObject) )
 			{
 				return pChar;
 			}

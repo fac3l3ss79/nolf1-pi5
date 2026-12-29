@@ -916,7 +916,11 @@ namespace
     LPBASECLASS LTHost_HandleToObject(HOBJECT h)
     {
         SRec* p = CLTServerObjects::FromHandle(h);
-        return p ? (LPBASECLASS)p->m_pGame : 0;
+        // A game-held handle can outlive SweepDead. Check the registry
+        // before reading Record::m_pGame (same rule as GetObjectClass).
+        // Keep marked-but-not-yet-swept objects accessible to link callbacks.
+        if (!g_Objects.Contains(p)) return 0;
+        return (LPBASECLASS)p->m_pGame;
     }
 
     HOBJECT LTHost_ObjectToHandle(LPBASECLASS pObj)
@@ -4816,6 +4820,27 @@ namespace
     // gets a frame rather than zero.
     float g_fServerFrameTime = 1.0f / 60.0f;
 
+    // The ObjectDLL requests SS_PAUSED for menus and mission failure.
+    // Previously both functions were stubs, so the old world kept running
+    // scripts, AI and physics behind the supposedly paused interface.
+    uint32 g_nServerFlags = 0;
+
+    uint32 LTHost_GetServerFlags()
+    {
+        return g_nServerFlags;
+    }
+
+    uint32 LTHost_SetServerFlags(uint32 flags)
+    {
+        const uint32 old = g_nServerFlags;
+        // Only the pause bit is implemented; demo playback is read-only.
+        g_nServerFlags = (old & ~SS_PAUSED) | (flags & SS_PAUSED);
+        if (old != g_nServerFlags && getenv("LT_MISSIONFAILTRACE"))
+            fprintf(stderr, "[MISSIONFAIL] server pause=%d time=%.3f\n",
+                    (g_nServerFlags & SS_PAUSED) != 0, g_fServerTime);
+        return g_nServerFlags;
+    }
+
     void LTHost_SetNextUpdate(HOBJECT h, LTFLOAT fNext)
     {
         SRec* p = CLTServerObjects::FromHandle(h);
@@ -5617,6 +5642,8 @@ namespace
             // they win. Each one is here because the GAME uses its output
             // unconditionally; see the note above LTHost_GetGameInfo.
             GetGameInfo  = LTHost_GetGameInfo;
+            GetServerFlags = LTHost_GetServerFlags;
+            SetServerFlags = LTHost_SetServerFlags;
             GetClass     = LTHost_GetClass;
             IsCommandOn  = LTHost_ServerIsCommandOn;
             CreateObject = LTHost_CreateObject;
@@ -7202,6 +7229,9 @@ namespace
         if (!LTWorldScene_IsLoaded()) return LT_NOTINWORLD;
 
         g_pShell->PostStartWorld();
+        // Loading/retrying from a paused menu starts a fresh running world.
+        // Leave the client/UI clock alone.
+        LTHost_SetServerFlags(g_nServerFlags & ~SS_PAUSED);
         g_bWorldRunning = true;
 
         // ⚠️ A LATCH, READ ONCE. The GAME decides when a level starts (it
@@ -7603,6 +7633,18 @@ void LTServerHost_Update(float fElapsed)
     //      that opens a door that fires another trigger completes inside this
     //      one call -- the queue is drained until empty, not once.
     g_nMsgIn = LTMessage_PumpServer();
+
+    // Continue receiving load, summary and unpause requests while paused;
+    // only simulation and its clock stop. In particular a load request
+    // above may have entered a new world and cleared SS_PAUSED.
+    if (g_nServerFlags & SS_PAUSED)
+    {
+        g_nLastUpdated = 0;
+        g_Objects.SweepDead();
+        LTHost_ForgetFreedAttachments();
+        g_nLastStep = LTStub_Count() - n0;
+        return;
+    }
 
     g_fServerFrameTime = (fElapsed > 0.0f) ? fElapsed : (1.0f / 60.0f);
     g_fServerTime += fElapsed;
@@ -8465,6 +8507,7 @@ void LTServerHost_Stop()
 
     if (g_pShell && g_pDelete) g_pDelete(g_pShell);
     g_pShell = 0;
+    g_nServerFlags = 0;
 
     g_Objects.Term();
 

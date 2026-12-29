@@ -46,6 +46,7 @@ class CScanner : public Prop
 		virtual void		SetLastDetectedEnemy(HOBJECT hObj);
 
         virtual LTVector GetScanPosition() { LTVector vPos; g_pLTServer->GetObjectPos(m_hObject, &vPos); return vPos; }
+        virtual LTVector GetScanRayPosition() { return GetScanPosition(); }
         virtual LTRotation   GetScanRotation() { LTRotation rRot; g_pLTServer->GetObjectRotation(m_hObject, &rRot); return rRot; }
 
         void    SetLastDetectedDeathPos(LTVector vPos) { m_vLastDetectedDeathPos = vPos; }
@@ -79,6 +80,7 @@ class CScanner : public Prop
 
 	private :
 
+        LTFLOAT m_fNextSightTrace; // diagnostic only; not serialized
         LTBOOL   ReadProp(ObjectCreateStruct *pInfo);
 		void	Save(HMESSAGEWRITE hWrite);
 		void	Load(HMESSAGEREAD hRead);

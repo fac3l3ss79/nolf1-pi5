@@ -25,6 +25,8 @@
 #include "CharacterFX.h"
 #include "GameButes.h"
 #include "FolderPerformance.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 // TESTING DYNAMIC LIGHT IN INTERFACE
 /*
@@ -1312,10 +1314,11 @@ void CInterfaceMgr::UpdateFailureState()
 
 	if (g_fFailScreenDuration >= g_pLayoutMgr->GetFailScreenDelay())
 	{
-		if (g_pGameClientShell->IsCustomLevel())
-			SwitchToFolder(FOLDER_ID_MAIN);
-		else
-			SwitchToFolder(FOLDER_ID_FAILURE);
+		const eFolderID folder = g_pGameClientShell->IsCustomLevel() ? FOLDER_ID_MAIN : FOLDER_ID_FAILURE;
+		const LTBOOL switched = SwitchToFolder(folder);
+		if (getenv("LT_MISSIONFAILTRACE"))
+			fprintf(stderr, "[MISSIONFAIL] timed transition to folder %d: result=%d state=%d\n",
+				(int)folder, (int)switched, (int)m_eGameState);
 	}
 }
 
@@ -2099,8 +2102,15 @@ void CInterfaceMgr::UpdatePlayerStats(uint8 nThing, uint8 nType1,
 
 		case IC_FADE_SCREEN_ID :
 		{
-			// Fade the screen in or out...
+			// Late scripted fades must not cover the mission-failure UI.
+			if (getenv("LT_MISSIONFAILTRACE"))
+				fprintf(stderr, "[MISSIONFAIL] fade %s duration=%.3f exit=%u state=%d\n",
+					nType1 ? "in" : "out", fAmount, (unsigned)nType2, (int)m_eGameState);
+			if (m_eGameState == GS_FAILURE ||
+				(m_eGameState == GS_FOLDER && !g_pGameClientShell->IsInWorld()))
+				return;
 
+			// Fade the screen in or out...
 			if (m_bExitAfterFade) return;
 
 			if (nType1)
@@ -2140,6 +2150,9 @@ void CInterfaceMgr::UpdatePlayerStats(uint8 nThing, uint8 nType1,
 
 		case IC_MISSION_FAILED_ID :
 		{
+			if (getenv("LT_MISSIONFAILTRACE"))
+				fprintf(stderr, "[MISSIONFAIL] server notified client: reason=%d state=%d\n",
+					(int)fAmount, (int)m_eGameState);
 			MissionFailed((int)fAmount);
 		}
 		break;
@@ -2497,6 +2510,16 @@ LTBOOL CInterfaceMgr::OnCommandOff(int command)
 
 LTBOOL CInterfaceMgr::OnKeyDown(int key, int rep)
 {
+	// Keep the normal quick-load key usable when a scripted fade is fully
+	// black (but not while completing a normal exit to the next level).
+	if (!m_MessageBox.IsVisible() && key == VK_F9 &&
+		((m_eGameState == GS_PLAYING && m_bFadeInitialized &&
+		  ScreenFadedOut() && !FadingToExit()) ||
+		 (m_eGameState == GS_FOLDER && GetCurrentFolder() == FOLDER_ID_FAILURE)))
+	{
+		g_pGameClientShell->QuickLoad();
+		return LTTRUE;
+	}
 	if (FadingToExit()) return LTTRUE;
 
 	if (m_MessageBox.IsVisible())
@@ -3410,6 +3433,25 @@ LTBOOL CInterfaceMgr::PreFailureState(GameState eCurState)
 {
     if (eCurState == GS_FAILURE) return LTFALSE;
 
+	// A mission-failed message is authoritative. A preceding cinematic fade
+	// belongs to the world, not to the failure screen or its load-game menu.
+	// ExitAfterFade also blocks keyboard events, so clear the entire state.
+	if (m_hFadeSurface)
+	{
+		g_pLTClient->DeleteSurface(m_hFadeSurface);
+		m_hFadeSurface = LTNULL;
+	}
+	m_bFadeInitialized = LTFALSE;
+	m_bScreenFade = LTFALSE;
+	m_bExitAfterFade = LTFALSE;
+	m_bFadeIn = LTTRUE;
+	m_fCurFadeTime = m_fTotalFadeTime = 0.0f;
+	m_bLetterBox = m_bWasLetterBox = LTFALSE;
+	m_fLetterBoxAlpha = m_fLetterBoxFadeEndTime = 0.0f;
+	m_Subtitle.Clear();
+	m_PopupText.Clear();
+	AddToClearScreenCount();
+
 	// Pause the game...
     g_pGameClientShell->PauseGame(LTTRUE, LTTRUE);
 
@@ -3430,6 +3472,9 @@ LTBOOL CInterfaceMgr::PreFailureState(GameState eCurState)
     g_pLTClient->ClearInput();
 	m_bUseInterfaceCamera = LTTRUE;
 
+	if (getenv("LT_MISSIONFAILTRACE"))
+		fprintf(stderr, "[MISSIONFAIL] failure screen prepared: background=%s delay=%.2f\n",
+			m_hFailBack ? "ok" : "missing", g_pLayoutMgr->GetFailScreenDelay());
     return LTTRUE;
 }
 
@@ -3900,13 +3945,19 @@ LTBOOL CInterfaceMgr::ForceFolderUpdate(eFolderID folderID)
 
 void CInterfaceMgr::MissionFailed(int nFailStringId)
 {
-	if (m_eGameState == GS_FAILURE) return;
+	// Ignore duplicate failure notifications after the failed world has
+	// already been left, rather than reopening the failure screen in menus.
+	if (m_eGameState == GS_FAILURE || !g_pGameClientShell->IsInWorld()) return;
 
-	// The player is no longer in the world...
-	g_pGameClientShell->SetPlayerNotInWorld();
-
-	m_nFailStringId = nFailStringId;
-	ChangeState(GS_FAILURE);
+	m_nFailStringId = nFailStringId > 0 ? nFailStringId : IDS_MISSIONFAILURE;
+	const LTBOOL changed = ChangeState(GS_FAILURE);
+	// Never strand a player outside the world in GS_PLAYING if the
+	// interface rejected the transition (e.g. during a loading screen).
+	if (changed)
+		g_pGameClientShell->SetPlayerNotInWorld();
+	if (getenv("LT_MISSIONFAILTRACE"))
+		fprintf(stderr, "[MISSIONFAIL] transition reason=%d accepted=%d state=%d\n",
+			m_nFailStringId, (int)changed, (int)m_eGameState);
 }
 
 
@@ -4636,6 +4687,9 @@ void CInterfaceMgr::UpdateScreenFade()
 	{
 		if (m_hFadeSurface)
 		{
+			if (!m_bFadeIn && getenv("LT_MISSIONFAILTRACE"))
+				fprintf(stderr, "[MISSIONFAIL] fade-out complete exit=%d state=%d\n",
+					(int)m_bExitAfterFade, (int)m_eGameState);
             g_pLTClient->DeleteSurface(m_hFadeSurface);
             m_hFadeSurface = LTNULL;
 		}

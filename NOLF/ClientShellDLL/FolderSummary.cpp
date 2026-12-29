@@ -84,6 +84,13 @@ void CFolderSummary::OnFocus(LTBOOL bFocus)
 {
 	if (bFocus)
 	{
+		// The failure menu must offer recovery even if the asynchronous
+		// player-summary reply is late or unavailable.
+		if (m_nFolderID == FOLDER_ID_FAILURE)
+		{
+			UseContinue(FOLDER_ID_LOAD, IDS_HELP_LOAD);
+			SetSelection(GetIndex(m_pContinue));
+		}
 		if (!g_pGameClientShell->IsMultiplayerGame())
 		{
 			// Request the player data to be updated (This may take a

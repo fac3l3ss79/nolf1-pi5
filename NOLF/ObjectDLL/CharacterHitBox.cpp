@@ -21,6 +21,8 @@
 #include "MsgIDs.h"
 #include "ObjectMsgs.h"
 #include "Attachments.h"
+#include <cmath>
+#include <cstdlib>
 
 static CVarTrack g_vtShowNodeRadii;
 static CVarTrack g_vtNodeRadiusUseOverride;
@@ -49,6 +51,7 @@ CCharacterHitBox::CCharacterHitBox() : GameBase(OT_NORMAL)
 	m_vOffset.Init();
 	m_bCanActivate = LTTRUE;
     m_bCoverPoseBounds = LTFALSE;
+    m_fNextHitBoxTrace = 0.0f;
 
     m_NodeRadiusList.Init(LTTRUE);
 }
@@ -63,6 +66,38 @@ CCharacterHitBox::CCharacterHitBox() : GameBase(OT_NORMAL)
 
 CCharacterHitBox::~CCharacterHitBox()
 {
+}
+
+// Check class before touching any CCharacterHitBox members. A stale record
+// may have been reused for a different object, or for another actor's box.
+CCharacterHitBox* CCharacterHitBox::ResolveOwned(HOBJECT hBox, HOBJECT hOwner)
+{
+    if (!hBox || !hOwner || !IsCharacterHitBox(hBox)) return LTNULL;
+    CCharacterHitBox* box = (CCharacterHitBox*)g_pLTServer->HandleToObject(hBox);
+    if (!box || box->m_hObject != hBox || box->m_hModel != hOwner) return LTNULL;
+    return box;
+}
+
+HOBJECT CCharacterHitBox::FindOwned(HOBJECT hOwner)
+{
+    if (!hOwner) return LTNULL;
+    // Rare recovery path only: prefer the existing box to creating a second.
+    for (HOBJECT h = g_pLTServer->GetNextObject(LTNULL); h;
+         h = g_pLTServer->GetNextObject(h))
+        if (ResolveOwned(h, hOwner)) return h;
+    return LTNULL;
+}
+
+LTBOOL CCharacterHitBox::HasValidOwner() const
+{
+    if (!m_hModel || !m_hObject) return LTFALSE;
+    BaseClass* owner = g_pLTServer->HandleToObject(m_hModel);
+    if (!owner || owner->m_hObject != m_hModel) return LTFALSE;
+    if (IsCharacter(m_hModel))
+        return ((CCharacter*)owner)->GetHitBox() == m_hObject;
+    if (IsBody(m_hModel))
+        return ((Body*)owner)->GetHitBox() == m_hObject;
+    return LTFALSE;
 }
 
 // ----------------------------------------------------------------------- //
@@ -83,6 +118,13 @@ LTBOOL CCharacterHitBox::Init(HOBJECT hModel)
 	// Set my flags...
 
     g_pLTServer->SetObjectFlags(m_hObject, FLAG_RAYHIT | FLAG_TOUCH_NOTIFY);
+    // Initial SetDims can legitimately early-out when model dims are already
+    // correct. Initialize the separate broad-phase box here as well.
+    LTVector dims;
+    g_pLTServer->GetObjectDims(hModel, &dims);
+    if (IsCharacter(hModel)) dims *= 1.2f;
+    if (dims.x > 0.0f && dims.y > 0.0f && dims.z > 0.0f)
+        g_pLTServer->SetObjectDims(m_hObject, &dims);
 
 	// Set our user flags to USRFLG_CHARACTER, so the client will process
 	// us like a character (for intersect segments)...
@@ -170,9 +212,9 @@ uint32 CCharacterHitBox::EngineMessageFn(uint32 messageID, void *pData, LTFLOAT 
 
 uint32 CCharacterHitBox::ObjectMessageFn(HOBJECT hSender, uint32 messageID, HMESSAGEREAD hRead)
 {
-    // Pass any messages to our model...
+    // Never forward a message through an orphaned or misowned hitbox.
 
-	if (m_hModel)
+	if (HasValidOwner())
 	{
 		BaseClass* pBase = g_pLTServer->HandleToObject(m_hModel);
 		if (pBase)
@@ -208,7 +250,7 @@ LTVector CCharacterHitBox::GetBoundingBoxColor()
 LTBOOL CCharacterHitBox::HandleImpact(CProjectile* pProj, IntersectInfo & iInfo,
                                      LTVector vDir, LTVector & vFrom, const LTVector& vTo)
 {
-    if (!pProj || !m_hModel) return LTFALSE;
+    if (!pProj || !HasValidOwner()) return LTFALSE;
 
     LTBOOL bHitSomething = LTTRUE;
 	ModelNode eModelNode = eModelNodeInvalid;
@@ -447,7 +489,7 @@ LTBOOL CCharacterHitBox::HandleVectorImpact(CProjectile* pProj, IntersectInfo& i
 
 LTBOOL CCharacterHitBox::DidProjectileImpact(CProjectile* pProjectile)
 {
-    if (!m_hModel || !pProjectile) return LTFALSE;
+    if (!pProjectile || !HasValidOwner()) return LTFALSE;
 
 	// Test for simple hit case...
 	if (!pProjectile->CanTestImpact()) return LTTRUE;
@@ -877,7 +919,7 @@ void CCharacterHitBox::UpdateNodeRadiusModels()
 
 void CCharacterHitBox::Update()
 {
-	if (!m_hModel || !m_hObject) return;
+    if (!HasValidOwner()) return;
 
     LTVector vPos, vMyPos;
     g_pLTServer->GetObjectPos(m_hModel, &vPos);
@@ -885,10 +927,49 @@ void CCharacterHitBox::Update()
 
 	g_pLTServer->GetObjectPos(m_hObject, &vMyPos);
 
+    // Repair an empty/invalid restored broad-phase box, not a deliberately
+    // disabled ray flag or a valid authored/pose-specific box.
+    LTVector dims;
+    g_pLTServer->GetObjectDims(m_hObject, &dims);
+    if (IsCharacter(m_hModel) && (g_pLTServer->GetObjectFlags(m_hObject) & FLAG_RAYHIT) &&
+        (!(dims.x > 0.0f && dims.y > 0.0f && dims.z > 0.0f) ||
+         !std::isfinite(dims.x) || !std::isfinite(dims.y) || !std::isfinite(dims.z)))
+    {
+        g_pLTServer->GetObjectDims(m_hModel, &dims);
+        if (IsCharacter(m_hModel)) dims *= 1.2f;
+        if (dims.x > 0.0f && dims.y > 0.0f && dims.z > 0.0f &&
+            std::isfinite(dims.x) && std::isfinite(dims.y) && std::isfinite(dims.z))
+        {
+            g_pLTServer->SetObjectDims(m_hObject, &dims);
+            g_pLTServer->CPrint("[HITBOX] repaired empty dimensions for %s",
+                                g_pLTServer->GetObjectName(m_hModel));
+        }
+    }
+
 	if (!m_bCoverPoseBounds && (vPos - vMyPos).MagSqr() > 0.1)
 	{
 		g_pLTServer->SetObjectPos(m_hObject, &vPos);
 	}
+
+    // Targeted debug output, at most once per second per matching actor.
+    static const char* trace = getenv("LT_HITBOXTRACE");
+    if (trace && *trace)
+    {
+        const char* name = g_pLTServer->GetObjectName(m_hModel);
+        const float now = g_pLTServer->GetTime();
+        if (name && (strcmp(trace, "*") == 0 || strstr(name, trace)) &&
+            now >= m_fNextHitBoxTrace)
+        {
+            m_fNextHitBoxTrace = now + 1.0f;
+            LTVector center, half;
+            g_pLTServer->GetObjectPos(m_hObject, &center);
+            g_pLTServer->GetObjectDims(m_hObject, &half);
+            g_pLTServer->GetObjectPos(m_hModel, &vPos);
+            g_pLTServer->CPrint("[HITBOX] t=%.3f %s model=(%.1f %.1f %.1f) box=(%.1f %.1f %.1f) half=(%.1f %.1f %.1f) flags=0x%x pose=%d",
+                now, name, vPos.x, vPos.y, vPos.z, center.x, center.y, center.z,
+                half.x, half.y, half.z, (unsigned)g_pLTServer->GetObjectFlags(m_hObject), (int)m_bCoverPoseBounds);
+        }
+    }
 
 	// See if we should show our model node radii...
 
@@ -910,7 +991,7 @@ void CCharacterHitBox::Update()
 // Called only for human AI, and sampling every node only while using cover.
 void CCharacterHitBox::UpdateCoverPoseBounds(LTBOOL bCover)
 {
-    if (!m_hModel || !m_hObject) return;
+    if (!HasValidOwner()) return;
 
     static const bool off = getenv("LT_LEGACYCOVERHITBOX") != NULL;
     if (off) return;
@@ -998,4 +1079,5 @@ void CCharacterHitBox::Load(HMESSAGEREAD hRead)
     g_pLTServer->ReadFromLoadSaveMessageObject(hRead, &m_hModel);
     g_pLTServer->ReadFromMessageVector(hRead, &m_vOffset);
     m_bCanActivate = g_pLTServer->ReadFromMessageByte(hRead);
+    m_fNextHitBoxTrace = 0.0f;
 }

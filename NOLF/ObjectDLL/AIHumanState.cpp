@@ -3580,7 +3580,7 @@ void CAIHumanStateCheckBody::Destructor()
 {
 	if ( m_hBody )
 	{
-		Body* pBody = (Body*)g_pLTServer->HandleToObject(m_hBody);
+		Body* pBody = IsBody(m_hBody) ? static_cast<Body*>(g_pLTServer->HandleToObject(m_hBody)) : LTNULL;
 		if ( pBody )
 		{
 			if ( pBody->HasChecker() && (pBody->GetChecker() == GetAI()->GetObject()) )
@@ -3630,7 +3630,7 @@ void CAIHumanStateCheckBody::Update()
 
 	// If we're not the checker or the body has gone away, then move on to something else...
 
-	Body* pBody = m_hBody ? (Body*)g_pLTServer->HandleToObject(m_hBody) : LTNULL;
+	Body* pBody = (m_hBody && IsBody(m_hBody)) ? static_cast<Body*>(g_pLTServer->HandleToObject(m_hBody)) : LTNULL;
 	if ( pBody )
 	{
 		if ( !pBody->CanCheckPulse() )
@@ -3681,7 +3681,10 @@ void CAIHumanStateCheckBody::Update()
 			goto Done;
 		}
 
-		g_pModelLT->GetNodeTransform(m_hBody, hNeckNode, transform, LTTRUE);
+		if (LT_OK != g_pModelLT->GetNodeTransform(m_hBody, hNeckNode, transform, LTTRUE))
+		{
+			goto Done;
+		}
 		g_pTransLT->GetPos(transform, vNeckPos);
 
 		if ( !m_pStrategyFollowPath->Set(vNeckPos) )
@@ -3713,7 +3716,10 @@ void CAIHumanStateCheckBody::Update()
 				goto Done;
 			}
 
-			g_pModelLT->GetNodeTransform(m_hBody, hNeckNode, transform, LTTRUE);
+			if (LT_OK != g_pModelLT->GetNodeTransform(m_hBody, hNeckNode, transform, LTTRUE))
+			{
+				goto Done;
+			}
 			g_pTransLT->GetPos(transform, vNeckPos);
 
 			if ( LT_OK != g_pModelLT->GetNode(GetAI()->GetObject(), "left_arml_hand_node", hHandNode) )
@@ -3721,7 +3727,10 @@ void CAIHumanStateCheckBody::Update()
 				goto Done;
 			}
 
-			g_pModelLT->GetNodeTransform(GetAI()->GetObject(), hHandNode, transform, LTTRUE);
+			if (LT_OK != g_pModelLT->GetNodeTransform(GetAI()->GetObject(), hHandNode, transform, LTTRUE))
+			{
+				goto Done;
+			}
 			g_pTransLT->GetPos(transform, vHandPos);
 
 			LTVector vOffset;
