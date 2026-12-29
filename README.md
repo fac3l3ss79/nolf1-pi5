@@ -6,13 +6,15 @@ The upstream Metal renderer has been adapted to OpenGL ES 3.1 for the VideoCore 
 
 ## Screenshots
 
-Gameplay and cinematic screenshots captured on Raspberry Pi 5 during development.
+Gameplay and cinematic screenshots captured on Raspberry Pi 5 during development, followed by two screenshots from the upstream macOS port.
 
 | Morocco — rooftops | UNITY headquarters |
 | --- | --- |
 | [![Morocco rooftops](screenshots/pi5-morocco-rooftops.webp)](screenshots/pi5-morocco-rooftops.webp) | [![UNITY headquarters interior](screenshots/pi5-unity-headquarters.webp)](screenshots/pi5-unity-headquarters.webp) |
 | **Training range** | **Morocco — cinematic** |
 | [![Training range](screenshots/pi5-training-range.webp)](screenshots/pi5-training-range.webp) | [![Morocco car cinematic](screenshots/pi5-morocco-cinematic.webp)](screenshots/pi5-morocco-cinematic.webp) |
+| **Marrakech (upstream)** | **Splash screen (upstream)** |
+| [![Marrakech](screenshots/marrakech.png)](screenshots/marrakech.png) | [![Splash screen](screenshots/splash.png)](screenshots/splash.png) |
 
 ## Features
 
