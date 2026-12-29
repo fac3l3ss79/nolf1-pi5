@@ -662,6 +662,7 @@ bool CLTABCModel::ReadAnimation(Reader& r)
 
         r.FN(a.m_Dims, 3);
         a.m_sName = r.Str();
+        a.m_nBindingIndex = i;
 
         // ⚠️ THE VERSION DRIFT, AND IT IS TWO SEPARATE FIELDS.
         //   v9  : neither      v11 : weight set      v12 : weight set + blend
@@ -829,19 +830,55 @@ bool CLTABCModel::LoadThroughFileMgr(CLTFileMgr* pFileMgr, const char* pName)
 //
 // GetOriginOffset
 //
-// ⚠️ Child model 0 is the model itself (the file stores no name for it), so
-// its AnimBinding list is the model's own. Anything else would be reading a
-// DIFFERENT model's declaration.
+// Block 0 belongs to local animations. The parent file also contains one
+// binding block per child. A merged animation's global index cannot index
+// block 0: doing so loses its translation (or reads an unrelated binding).
+// Use the child's block in the PARENT file, not offsets from the child file,
+// because the parent's binding declares placement for that particular model.
 //
 // ----------------------------------------------------------------------- //
 
 bool CLTABCModel::GetOriginOffset(unsigned int nAnim, float* pOut3) const
 {
-    if (!pOut3) return false;
-    if (m_AnimBindings.empty()) return false;
-    if (nAnim >= m_AnimBindings[0].size()) return false;
+    if (!pOut3 || m_AnimBindings.empty() || nAnim >= m_Anims.size())
+        return false;
 
-    const float* t = m_AnimBindings[0][nAnim].m_Translation;
+    const LTABCAnim& anim = m_Anims[nAnim];
+    // Keep local-animation behavior unchanged. The switch is only for
+    // comparing the inherited-animation binding correction.
+    static const bool legacyChildOrigin = getenv("LT_LEGACYCHILDORIGIN") != nullptr;
+    const LTABCAnimBinding* binding = nullptr;
+    if (anim.m_nBindingChild == 0 || legacyChildOrigin)
+    {
+        if (nAnim < m_AnimBindings[0].size())
+            binding = &m_AnimBindings[0][nAnim];
+    }
+    else if (anim.m_nBindingChild < m_AnimBindings.size())
+    {
+        const auto& list = m_AnimBindings[anim.m_nBindingChild];
+        const auto equalName = [](const std::string& a, const std::string& b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i]))
+                    return false;
+            return true;
+        };
+        const unsigned int local = anim.m_nBindingIndex;
+        if (local < list.size() &&
+            (list[local].m_sName.empty() || equalName(list[local].m_sName, anim.m_sName)))
+            binding = &list[local];
+        else
+            // Some files order the named binding records differently from
+            // the animation data. Never take another animation's offset.
+            for (const auto& candidate : list)
+                if (!anim.m_sName.empty() && equalName(candidate.m_sName, anim.m_sName))
+                {
+                    binding = &candidate;
+                    break;
+                }
+    }
+    if (!binding) return false;
+    const float* t = binding->m_Translation;
     pOut3[0] = t[0]; pOut3[1] = t[1]; pOut3[2] = t[2];
     return true;
 }
@@ -1000,6 +1037,8 @@ unsigned int CLTABCModel::MergeChildAnimations(CLTFileMgr* pFileMgr, const char*
             dst.m_sName       = src.m_sName;
             dst.m_nEditWeightSet = src.m_nEditWeightSet;
             dst.m_nInterpMS      = src.m_nInterpMS;
+            dst.m_nBindingChild  = (unsigned int)c;
+            dst.m_nBindingIndex  = (unsigned int)a;
             dst.m_Keyframes   = src.m_Keyframes;
 
             const size_t nKf = src.m_Keyframes.size();

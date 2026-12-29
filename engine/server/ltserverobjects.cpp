@@ -176,6 +176,7 @@ BaseClass* CLTServerObjects::Create(ClassDef* pClass, ObjectCreateStruct* pStruc
     pRec->m_nBlendAnim = -1;
     pRec->m_nBlendKey = 0;
     pRec->m_fBlendSec = 0.0f;
+    pRec->m_fBlendEnd = 0.0f;
     pRec->m_bFromWorld = false;     // CreateWorldObjects sets it
     pRec->m_nContainerCode = 0;
     pRec->m_nWorldIndex = -1;

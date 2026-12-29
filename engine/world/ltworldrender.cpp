@@ -55,6 +55,12 @@ namespace
     const unsigned int kSURF_SKY       = (1u << 4);
     const unsigned int kSURF_BRIGHT    = (1u << 5);
 
+    double SurfacePanScale()
+    {
+        static const double scale = LTSurfacePan::Scale(getenv("LT_SURFACEPAN_SCALE"));
+        return scale;
+    }
+
     std::string LowerOf(const std::string& s)
     {
         std::string o(s);
@@ -2584,6 +2590,31 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
         return false;
     }
 
+    if (getenv("LT_SURFACEPAN_TRACE"))
+    {
+        unsigned count = 0;
+        for (const auto& model : m_World.GetModels())
+        {
+            if (model.m_nInfoFlags & kWIF_VISBSP) continue;
+            for (const auto& surface : model.m_Surfaces)
+                for (const auto& effect : surface.m_Effects)
+                {
+                    if (!LTSurfacePan::IsPan(effect.m_sName)) continue;
+                    LTSurfacePan pan;
+                    const bool valid = pan.Read(effect.m_sName, effect.m_sValue);
+                    const char* texture = surface.m_nTexture < model.m_Textures.size()
+                        ? model.m_Textures[surface.m_nTexture].c_str() : "<unknown>";
+                    printf("[SURFACEPAN] %s | %s | %s %s | %s\n",
+                           model.m_sName.c_str(), texture, effect.m_sName.c_str(),
+                           effect.m_sValue.c_str(), valid ? "accepted" : "unrecognized values");
+                    if (valid && pan.Active(1.0)) ++count;
+                }
+        }
+        printf("[SURFACEPAN] %s: %u moving effects, scale %.6g\n",
+               pWorldName ? pWorldName : "", count, SurfacePanScale());
+        fflush(stdout);
+    }
+
     std::string level = pWorldName ? pWorldName : "";
     const size_t sep = level.find_last_of("/\\");
     if (sep != std::string::npos) level.erase(0, sep + 1);
@@ -4631,7 +4662,8 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
     // static world is recorded -- that is drawn once, for every eye, and the
     // GPU culls it by winding instead (LTMetal_SetWorldCull).
     float fSideEye[3] = { 0.0f, 0.0f, 0.0f };
-    const bool bSkyLayer = IsSkyModel(&M) && !m_SkySlots.empty() && m_SkySlots.front().m_pModel != &M;
+    const bool bSkyModel = IsSkyModel(&M);
+    const bool bSkyLayer = bSkyModel && !m_SkySlots.empty() && m_SkySlots.front().m_pModel != &M;
     const bool bOneSided = !bSkyLayer && !m_bRecordingStatic && LTOneSidedWorld() && !IsTwoSidedBrush(M) && LTEyeFromClip(pMVP, fSideEye);
 
     for (size_t nAt = 0; nAt < nDraw; ++nAt)
@@ -4639,7 +4671,7 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         const size_t q = pOrder ? (size_t)(*pOrder)[nAt] : nAt;
         const LTWorldPoly& po = M.m_Polys[q];
         if (po.m_Verts.size() < 3) continue;
-        if (!IsSkyModel(&M) && !PolyVisible(M, q)) continue;           // the camera's leaf cannot see it (5ea)
+        if (!bSkyModel && !PolyVisible(M, q)) continue;           // the camera's leaf cannot see it (5ea)
         if (pSink) pSink->BeginPoly(q);
 
         if (po.m_nSurface >= M.m_Surfaces.size()) continue;
@@ -4746,7 +4778,21 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         // them from the polygon's own plane (Newell's normal: any winding,
         // any number of corners).
         const bool bEnvTex = pTex->m_pEnvMap && !bTrans && !bMirrorLive && !bMirrorFill;
-        if (bEnvTex && pSink && pSink->DeferEnvPoly(q)) continue;
+        // The BSP's pan effect changes the base UVs, not the geometry,
+        // lightmap, reflection coordinates or material. It must not be baked
+        // into the static GPU vertex buffer (even if its offset is zero now).
+        const double panScale = SurfacePanScale();
+        // Preserve the established sky rendering: applying the new world
+        // pan rates to skybox faces scrolls the horizon and mountains too.
+        // Exclude every registered sky BSP, including the first opaque slot;
+        // the existing sky transforms, sprite animation and cloud-shadow
+        // panning remain independent.
+        const bool bPan = !bSkyModel && sf.m_Pan.Active(panScale) &&
+                          !bMirrorFill && !pTex->m_pMirrorFallback;
+        if ((bEnvTex || bPan) && pSink && pSink->DeferDynamicUVPoly(q)) continue;
+        float panU = 0.0f, panV = 0.0f;
+        if (bPan)
+            sf.m_Pan.Offset(LTWorldSpriteClock(), panScale, MirrorWorld(), panU, panV);
         const bool bEnv = bEnvTex && m_bEnvActive;
         float envN[3] = { 0.0f, 1.0f, 0.0f };
         if (bEnv)
@@ -4832,6 +4878,10 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
                 // m_nUVShift) -- a 256x256 painting authored as 128x128.
                 tri[v].m_U = (MirrorWorld() ? u : -u) / (float)(pTex->m_Width  >> pTex->m_nUVShift);
                 tri[v].m_V = vv / (float)(pTex->m_Height >> pTex->m_nUVShift);
+                if (bPan) {
+                    tri[v].m_U += panU;
+                    tri[v].m_V += panV;
+                }
 
                 // Lighting comes from the FILE: each polygon vertex carries an
                 // RGB triple, 255 = the texture as authored (VertexLightScale).
@@ -5546,6 +5596,32 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
                                        (unsigned)layers.size(),
                                        pFrom))
             pPose = &pose;
+    }
+
+    // Opt-in comparison of the actual rendered placement and root pose
+    // against the server's object position. Filter by model name so a
+    // cutscene can be traced without recording every NPC in the world.
+    static const char* cinePosTrace = getenv("LT_CINEPOSTRACE");
+    if (cinePosTrace && *cinePosTrace &&
+        strcasestr(d.sModel.c_str(), cinePosTrace) &&
+        d.m_nAnim >= 0 && (size_t)d.m_nAnim < anims.size())
+    {
+        const auto& a = anims[d.m_nAnim];
+        float target[3] = {0, 0, 0};
+        const bool bound = pM->m_Model.GetOriginOffset((unsigned)d.m_nAnim, target);
+        float root[3] = {0, 0, 0};
+        if (pPose && pPose->Count())
+            for (int k = 0; k < 3; ++k) root[k] = pPose->Get(0)[k*4 + 3];
+        if (bDynMirror) root[0] = -root[0];
+        float worldRoot[4];
+        LT3D::TransformPoint(Place, root, worldRoot);
+        printf("[CINEPOS/R] model='%s' anim='%s' elapsed=%.3f loop=%d fade=%d/%.3f child=%u binding=%d target=(%.3f %.3f %.3f) offset=(%.3f %.3f %.3f) posed=%d root=(%.3f %.3f %.3f) worldRoot=(%.3f %.3f %.3f)\n",
+               d.sModel.c_str(), a.m_sName.c_str(), d.m_fAnimTime, (int)d.m_bLooping,
+               d.m_nBlendAnim, d.m_fBlendWeight, a.m_nBindingChild, (int)bound,
+               target[0], target[1], target[2], ofs[0], ofs[1], ofs[2],
+               (int)(pPose && pPose->Count()), root[0], root[1], root[2],
+               worldRoot[0], worldRoot[1], worldRoot[2]);
+        fflush(stdout);
     }
 
     // ⚠️ THE SAME QUESTION AGAIN, BUT FOR THE POSED MESH. The bind pose

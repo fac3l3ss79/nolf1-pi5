@@ -146,13 +146,14 @@ namespace LTModelDraw
     // first frame, by the share of the blend done (donor animtracker.cpp
     // trk_SetCurAnim copies m_Cur to m_Prev; transformmaker.cpp InitTransform
     // blends them). m_fWeight is that share: 0 = all the old key, toward 1.
-    // A frozen, interpolated main-tracker pose, captured at the instant
-    // of a transition. LOCAL transforms keep bone lengths and hierarchy
-    // intact; extra trackers and node callbacks are still applied live.
+    // A frozen, interpolated local pose captured at a transition. For
+    // cinematic actors it can include the extra trackers; node callbacks
+    // are always applied live after blending.
     struct TransitionPose
     {
         struct Local { float pos[3]; float quat[4]; };
         std::vector<Local> nodes;
+        bool includesLayers = false;
         float origin[3] = {0.0f, 0.0f, 0.0f};
     };
 
@@ -165,7 +166,9 @@ namespace LTModelDraw
     };
     bool CaptureTransitionPose(const CLTABCModel& model, unsigned int nAnim,
                                unsigned int nKey0, unsigned int nKey1, float fFrac,
-                               const BlendFrom* pFrom, TransitionPose& out);
+                               const BlendFrom* pFrom, TransitionPose& out,
+                               const Layer* pLayers = nullptr, unsigned int nLayers = 0,
+                               bool includeLayers = false);
     void BlendOriginOffset(const CLTABCModel& model, unsigned int nAnim,
                            const BlendFrom* pFrom, float* out3);
     bool    BuildPoseSpan(const CLTABCModel& model, unsigned int nAnim,

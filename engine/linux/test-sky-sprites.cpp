@@ -47,6 +47,17 @@ static void image(const std::string& dir,const char* stem,unsigned char r,unsign
     std::string file=std::string(stem)+".dtx";write(dir+"/"+file,tex);
     Bytes spr;u32(spr,1);u32(spr,1);u32(spr,0);u32(spr,0);u32(spr,0);str(spr,file);write(dir+"/"+stem+".spr",spr);
 }
+// Two flat colour halves make half a texture repeat unmistakable.
+static void panTexture(const std::string& dir)
+{
+    Bytes tex;u32(tex,0);u32(tex,(uint32_t)-5);u16(tex,16);u16(tex,16);u16(tex,1);u16(tex,0);tex.resize(164,0);
+    for(int y=0;y<16;++y) for(int x=0;x<16;++x)
+    {
+        tex.push_back(0);tex.push_back(x<8?0:255);
+        tex.push_back(x<8?255:0);tex.push_back(255);
+    }
+    write(dir+"/pan_test.dtx",tex);
+}
 static void check(const Bytes& pixels,int w,int h){
     const auto* p=&pixels[(h/2*w+w/2)*4]; // 50% green on top of red
     if(abs(p[0]-127)>4 || abs(p[1]-128)>4 || p[2]>4){
@@ -171,6 +182,7 @@ int main(int argc,char** argv){
     // Reverse the pointer traversal order to prove numeric slot order.
     pointer(dat,"SECOND",2);pointer(dat,"First",1);sprite(dat,"First","layer_a.spr",100);sprite(dat,"Second","layer_b.spr",120);
     write(dir+"/sky.dat",dat);
+    panTexture(dir);
     CLTFileMgr fm;assert(fm.AddTree(dir.c_str()));
     CLTWorldScene scene;assert(scene.Load(&fm,"sky.dat"));
     LTSpriteDraw sd;assert(!scene.ResolveObjectSprite(2,sd));assert(!scene.ResolveObjectSprite(3,sd));
@@ -274,6 +286,70 @@ int main(int argc,char** argv){
         if (i<2) checkRGB(pixels,w,h,r,g,b);
         else assert(pixels[(h/2*w+w/2)*4]<200);
     }
+    // Two brushes share a texture, but only one has a pan record. Repeated
+    // renders must update the first UVs even with the static GPU cache on.
+    CLTWorldScene panScene;assert(panScene.Load(&fm,"t01s02.dat"));
+    auto& panBrushes=const_cast<std::vector<LTWorldModelHeader>&>(panScene.GetWorld().GetModels());
+    for(int i=0;i<2;++i)
+    {
+        const float x=1000.0f*i;
+        panBrushes.push_back(quad(i==0?"PanBrush":"StillBrush","pan_test.dtx",40,x,0,20));
+        auto& brush=panBrushes.back();
+        auto& surface=brush.m_Surfaces[0];
+        surface.m_nFlags &= ~(1<<3);
+        surface.m_O[0]=x-4.0f;
+        if(i==0) assert(surface.m_Pan.Read("pan","1 0"));
+        std::reverse(brush.m_Polys[0].m_Verts.begin(),brush.m_Polys[0].m_Verts.end());
+    }
+    for(int step=0;step<3;++step)
+    {
+        LTWorldSetSpriteClock(step*0.5);
+        for(int i=0;i<2;++i)
+        {
+            const float x=1000.0f*i;
+            const float front[]={x,0,0},frontAt[]={x,0,1};
+            const bool red=LTWorldMirror() != (i==0 && step==1);
+            panScene.Render(pixels.data(),depth.data(),w,h,front,frontAt,1.1f);
+            checkRGB(pixels,w,h,red?255:0,red?0:255,0);
+            assert(panScene.RenderMetalOffscreen(pixels.data(),w,h,front,frontAt,1.1f));
+            checkRGB(pixels,w,h,red?255:0,red?0:255,0);
+        }
+    }
+    puts("PASS: surface panning updates only marked BSP UVs, on CPU and GLES");
+    // The new world pan effect must not scroll the sky's panoramic texture.
+    // Test both the primary skybox and an additional sky layer. A half-repeat
+    // would flip the red/green test texture if either receives the pan.
+    for(int slots=1;slots<=2;++slots)
+    {
+        CLTWorldScene skyPanScene;assert(skyPanScene.Load(&fm,"t01s02.dat"));
+        auto& skyBrushes=const_cast<std::vector<LTWorldModelHeader>&>(skyPanScene.GetWorld().GetModels());
+        skyBrushes.reserve(slots);
+        for(int i=0;i<slots;++i)
+        {
+            skyBrushes.push_back(quad(i==0?"PanSkyBase":"PanSkyOverlay","pan_test.dtx",40.0f*(i+1),0,0,40.0f*(i+1)));
+            auto& brush=skyBrushes.back();
+            auto& surface=brush.m_Surfaces[0];
+            surface.m_nFlags &= ~(1<<3);
+            surface.m_O[0]=-4.0f;
+            assert(surface.m_Pan.Read("pan","1 0"));
+            std::reverse(brush.m_Polys[0].m_Verts.begin(),brush.m_Polys[0].m_Verts.end());
+            assert(skyPanScene.RegisterSkyObject(brush.m_sName.c_str(),i));
+        }
+        SkyDef skyDef;skyDef.m_Min.Init(-200,-200,-200);skyDef.m_Max.Init(200,200,200);
+        skyDef.m_ViewMin.Init();skyDef.m_ViewMax.Init();
+        assert(skyPanScene.SetSkyDefinition(skyDef));
+        const float front[]={0,0,0},frontAt[]={0,0,1};
+        const bool red=LTWorldMirror();
+        for(int step=0;step<3;++step)
+        {
+            LTWorldSetSpriteClock(step*0.5);
+            skyPanScene.Render(pixels.data(),depth.data(),w,h,front,frontAt,1.1f);
+            checkRGB(pixels,w,h,red?255:0,red?0:255,0);
+            assert(skyPanScene.RenderMetalOffscreen(pixels.data(),w,h,front,frontAt,1.1f));
+            checkRGB(pixels,w,h,red?255:0,red?0:255,0);
+        }
+    }
+    puts("PASS: primary and secondary sky BSPs remain stable with world pan enabled");
     LTWindow_Close();
     puts("PASS: sky slots, faint BSP alpha, runtime sky definition, per-object sky fog, particles behind glass, selective two-sided brushes, and smoke timing (CPU and GLES)");
 }

@@ -263,6 +263,104 @@ namespace
         return true;
     }
 
+    bool LayersDisabled()
+    {
+        static const bool off = getenv("LT_NOANIMLAYERS") != nullptr;
+        static const bool said = off
+            ? (printf("[POSE] LT_NOANIMLAYERS=1 -- extra trackers are NOT blended\n"), true)
+            : true;
+        (void)said;
+        return off;
+    }
+
+    void ApplyLayers(const CLTABCModel& model, size_t n,
+                     const Layer* pLayers, unsigned nLayers,
+                     TransitionPose::Local& main)
+    {
+        if (!pLayers || !nLayers || LayersDisabled()) return;
+        const auto& anims = model.GetAnims();
+        const auto& nodes = model.GetNodes();
+        const auto& sets = model.GetWeightSets();
+        float* quat = main.quat;
+        float* pos = main.pos;
+        // The extra trackers, in the order they were added (see the header).
+        for (unsigned int l = 0; l < nLayers; ++l)
+        {
+            const Layer& L = pLayers[l];
+            if (L.m_nAnim >= anims.size() || L.m_nWeightSet < 0
+                || (size_t)L.m_nWeightSet >= sets.size()) continue;
+            const LTABCAnim& la = anims[L.m_nAnim];
+            const std::vector<float>& wt = sets[(size_t)L.m_nWeightSet].m_Weights;
+            if (la.m_Transforms.size() != nodes.size() || wt.size() != nodes.size()) continue;
+            if (L.m_nKeyframe >= la.m_Transforms[n].size()) continue;
+
+            const float w = wt[n];
+            if (w == 0.0f) continue;
+            // The layer between its two keys (5ek), as the main animation.
+            const bool bBetween = L.m_fFrac > 0.0f && L.m_nKey1 != L.m_nKeyframe
+                               && L.m_nKey1 < la.m_Transforms[n].size();
+            // An additive layer AT its own frame 0 adds exactly nothing --
+            // skipped rather than multiplied by q0^-1 * q0, whose rounding
+            // nudged 52 pixels of every character by 1 level (the twitch
+            // tracker sits on `base`, one key, for the whole game).
+            if (w == 2.0f && L.m_nKeyframe == 0 && !bBetween) continue;
+            const LTABCTransform& now0 = la.m_Transforms[n][L.m_nKeyframe];
+            float nowQ[4] = { now0.m_Quat[0], now0.m_Quat[1], now0.m_Quat[2], now0.m_Quat[3] };
+            float nowP[3] = { now0.m_Pos[0], now0.m_Pos[1], now0.m_Pos[2] };
+            if (bBetween)
+            {
+                const LTABCTransform& now1 = la.m_Transforms[n][L.m_nKey1];
+                float q[4];
+                QuatSlerp(q, nowQ, now1.m_Quat, L.m_fFrac);
+                for (int k = 0; k < 4; ++k) nowQ[k] = q[k];
+                for (int k = 0; k < 3; ++k) nowP[k] += (now1.m_Pos[k] - nowP[k]) * L.m_fFrac;
+            }
+            if (w == 2.0f)
+            {
+                // ADDITIVE -- relative to the layer's own frame 0.
+                const LTABCTransform& base = la.m_Transforms[n][0];
+                const float inv0[4] = { -base.m_Quat[0], -base.m_Quat[1], -base.m_Quat[2], base.m_Quat[3] };
+                float d[4], q[4];
+                QuatMul(d, inv0, nowQ);
+                QuatMul(q, quat, d);
+                for (int k = 0; k < 4; ++k) quat[k] = q[k];
+                for (int k = 0; k < 3; ++k) pos[k] += nowP[k] - base.m_Pos[k];
+            }
+            else
+            {
+                float q[4];
+                QuatSlerp(q, quat, nowQ, w);
+                for (int k = 0; k < 4; ++k) quat[k] = q[k];
+                for (int k = 0; k < 3; ++k) pos[k] += (nowP[k] - pos[k]) * w;
+            }
+        }
+
+    }
+
+    bool ComposedLocal(const CLTABCModel& model, unsigned nAnim, unsigned k0,
+                       unsigned k1, float f, const BlendFrom* from, size_t n,
+                       const Layer* layers, unsigned nLayers,
+                       TransitionPose::Local& out)
+    {
+        const bool composed = from && from->m_fWeight < 1.0f &&
+            from->m_pSnapshot && from->m_pSnapshot->includesLayers &&
+            from->m_pSnapshot->nodes.size() == model.GetNodes().size();
+        if (!MainLocal(model, nAnim, k0, k1, f, composed ? nullptr : from, n, out))
+            return false;
+        ApplyLayers(model, n, layers, nLayers, out);
+        if (composed)
+        {
+            const auto& old = from->m_pSnapshot->nodes[n];
+            const float w = std::max(0.0f, from->m_fWeight);
+            if (w == 0.0f) { out = old; return true; }
+            float q[4];
+            QuatSlerp(q, old.quat, out.quat, w);
+            for (int k = 0; k < 4; ++k) out.quat[k] = q[k];
+            for (int k = 0; k < 3; ++k) out.pos[k] = old.pos[k] + (out.pos[k] - old.pos[k]) * w;
+        }
+        return true;
+    }
+
     bool BuildPoseImpl(const CLTABCModel& model, unsigned int nAnim,
                        unsigned int nKeyframe, LTModelPose& out,
                        NodeHook pHook, void* pHookUser,
@@ -300,13 +398,21 @@ void BlendOriginOffset(const CLTABCModel& model, unsigned int nAnim,
 
 bool CaptureTransitionPose(const CLTABCModel& model, unsigned int nAnim,
                            unsigned int k0, unsigned int k1, float f,
-                           const BlendFrom* from, TransitionPose& out)
+                           const BlendFrom* from, TransitionPose& out,
+                           const Layer* pLayers, unsigned int nLayers, bool includeLayers)
 {
     if (model.GetNodes().empty()) return false;
     TransitionPose pose;
     pose.nodes.resize(model.GetNodes().size());
+    pose.includesLayers = includeLayers ||
+        (from && from->m_pSnapshot && from->m_pSnapshot->includesLayers);
     for (size_t n = 0; n < pose.nodes.size(); ++n)
-        if (!MainLocal(model, nAnim, k0, k1, f, from, n, pose.nodes[n])) return false;
+    {
+        const bool ok = pose.includesLayers
+            ? ComposedLocal(model, nAnim, k0, k1, f, from, n, pLayers, nLayers, pose.nodes[n])
+            : MainLocal(model, nAnim, k0, k1, f, from, n, pose.nodes[n]);
+        if (!ok) return false;
+    }
     BlendOriginOffset(model, nAnim, from, pose.origin);
     out = std::move(pose);
     return true;
@@ -365,15 +471,6 @@ bool BuildPoseImpl(const CLTABCModel& model, unsigned int nAnim,
                   "position keys\n"), true) : true);
     (void)s_bSaid;
 
-    // LT_NOANIMLAYERS=1 -- only the main animation, as before.
-    static const bool s_bNoLayers = (getenv("LT_NOANIMLAYERS") != 0);
-    static const bool s_bSaidL = (s_bNoLayers
-        ? (printf("[POSE] LT_NOANIMLAYERS=1 -- extra trackers (blink, twitch, pitch) "
-                  "are NOT blended\n"), true) : true);
-    (void)s_bSaidL;
-    if (s_bNoLayers) nLayers = 0;
-    const std::vector<LTABCWeightSet>& sets = model.GetWeightSets();
-
     // Parents, for the bind offsets -- popped BEFORE reading, the order
     // AnimationIsPlausible learned the hard way.
     std::vector<int> parent(nodes.size(), -1);
@@ -393,62 +490,11 @@ bool BuildPoseImpl(const CLTABCModel& model, unsigned int nAnim,
     for (size_t n = 0; n < nodes.size(); ++n)
     {
         TransitionPose::Local main;
-        if (!MainLocal(model, nAnim, nKeyframe, nKey1, fFrac, pFrom, n, main))
+        if (!ComposedLocal(model, nAnim, nKeyframe, nKey1, fFrac, pFrom, n, pLayers, nLayers, main))
             return false;
         float* quat = main.quat;
         float* pos = main.pos;
 
-        // The extra trackers, in the order they were added (see the header).
-        for (unsigned int l = 0; l < nLayers; ++l)
-        {
-            const Layer& L = pLayers[l];
-            if (L.m_nAnim >= anims.size() || L.m_nWeightSet < 0
-                || (size_t)L.m_nWeightSet >= sets.size()) continue;
-            const LTABCAnim& la = anims[L.m_nAnim];
-            const std::vector<float>& wt = sets[(size_t)L.m_nWeightSet].m_Weights;
-            if (la.m_Transforms.size() != nodes.size() || wt.size() != nodes.size()) continue;
-            if (L.m_nKeyframe >= la.m_Transforms[n].size()) continue;
-
-            const float w = wt[n];
-            if (w == 0.0f) continue;
-            // The layer between its two keys (5ek), as the main animation.
-            const bool bBetween = L.m_fFrac > 0.0f && L.m_nKey1 != L.m_nKeyframe
-                               && L.m_nKey1 < la.m_Transforms[n].size();
-            // An additive layer AT its own frame 0 adds exactly nothing --
-            // skipped rather than multiplied by q0^-1 * q0, whose rounding
-            // nudged 52 pixels of every character by 1 level (the twitch
-            // tracker sits on `base`, one key, for the whole game).
-            if (w == 2.0f && L.m_nKeyframe == 0 && !bBetween) continue;
-            const LTABCTransform& now0 = la.m_Transforms[n][L.m_nKeyframe];
-            float nowQ[4] = { now0.m_Quat[0], now0.m_Quat[1], now0.m_Quat[2], now0.m_Quat[3] };
-            float nowP[3] = { now0.m_Pos[0], now0.m_Pos[1], now0.m_Pos[2] };
-            if (bBetween)
-            {
-                const LTABCTransform& now1 = la.m_Transforms[n][L.m_nKey1];
-                float q[4];
-                QuatSlerp(q, nowQ, now1.m_Quat, L.m_fFrac);
-                for (int k = 0; k < 4; ++k) nowQ[k] = q[k];
-                for (int k = 0; k < 3; ++k) nowP[k] += (now1.m_Pos[k] - nowP[k]) * L.m_fFrac;
-            }
-            if (w == 2.0f)
-            {
-                // ADDITIVE -- relative to the layer's own frame 0.
-                const LTABCTransform& base = la.m_Transforms[n][0];
-                const float inv0[4] = { -base.m_Quat[0], -base.m_Quat[1], -base.m_Quat[2], base.m_Quat[3] };
-                float d[4], q[4];
-                QuatMul(d, inv0, nowQ);
-                QuatMul(q, quat, d);
-                for (int k = 0; k < 4; ++k) quat[k] = q[k];
-                for (int k = 0; k < 3; ++k) pos[k] += nowP[k] - base.m_Pos[k];
-            }
-            else
-            {
-                float q[4];
-                QuatSlerp(q, quat, nowQ, w);
-                for (int k = 0; k < 4; ++k) quat[k] = q[k];
-                for (int k = 0; k < 3; ++k) pos[k] += (nowP[k] - pos[k]) * w;
-            }
-        }
 
         if (!s_bNoRotOnly && (nodes[n].m_nFlags & 2) && parent[n] >= 0)
         {

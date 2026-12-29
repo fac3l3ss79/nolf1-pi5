@@ -1177,7 +1177,7 @@ void CProjectile::DoVector()
 
 				vOriginalFrom = vFrom;
 
-				if (HandlePotentialHitBoxImpact(iInfo, vFrom))
+				if (HandlePotentialHitBoxImpact(iInfo, vFrom, vTo))
 				{
 					HandleVectorImpact(iInfo, vOriginalFrom, vTo);
 					return;
@@ -1449,12 +1449,12 @@ LTBOOL CProjectile::CalcInvisibleImpact(IntersectInfo & iInfo, SurfaceType & eSu
 // ----------------------------------------------------------------------- //
 
 LTBOOL CProjectile::HandlePotentialHitBoxImpact(IntersectInfo & iInfo,
-                                               LTVector & vFrom)
+                                               LTVector & vFrom, const LTVector& vTo)
 {
     CCharacterHitBox *pCharHitBox = (CCharacterHitBox*) g_pLTServer->HandleToObject(iInfo.m_hObject);
     if (!pCharHitBox) return LTFALSE;
 
-	return pCharHitBox->HandleImpact(this, iInfo, m_vDir, vFrom);
+	return pCharHitBox->HandleImpact(this, iInfo, m_vDir, vFrom, vTo);
 }
 
 

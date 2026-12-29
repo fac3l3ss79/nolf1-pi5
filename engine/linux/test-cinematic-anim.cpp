@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 using namespace LTModelDraw;
 static void check(float a, float b) { assert(std::fabs(a-b) < 0.0001f); }
@@ -75,5 +76,88 @@ int main()
     assert(BuildPoseSpan(model,2,0,0,0,before,nullptr,nullptr,nullptr,0));
     checkPose(before,after);
     BlendOriginOffset(model,2,&next,ofs); check(ofs[0],20);
-    puts("cinematic animation continuity: PASS");
+    // A cutscene switches main clips and disables its old overlay in the
+    // same game update. Its first visible frame must still include the old
+    // overlay and must not apply the new overlay twice.
+    auto& sets=const_cast<std::vector<LTABCWeightSet>&>(model.GetWeightSets());
+    sets.resize(2);
+    sets[0].m_Weights={0.0f,1.0f};
+    sets[1].m_Weights={0.0f,2.0f};
+    Layer oldLayer{2,0,0,1,0.65f};
+    Layer newLayer{1,0,1,1,0.8f};
+    assert(BuildPoseSpan(model,0,k0,k1,f,before,nullptr,nullptr,&oldLayer,1));
+    auto full=std::make_shared<TransitionPose>();
+    assert(CaptureTransitionPose(model,0,k0,k1,f,nullptr,*full,&oldLayer,1,true));
+    assert(full->includesLayers);
+    fade.m_pSnapshot=full; fade.m_fWeight=0;
+    assert(BuildPoseSpan(model,1,0,0,0,after,nullptr,nullptr,&newLayer,1,&fade));
+    checkPose(before,after);
+    assert(BuildPoseSpan(model,1,0,0,0,after,nullptr,nullptr,nullptr,0,&fade));
+    checkPose(before,after);
+
+    // New clip is already progressing during the visual-only fade.
+    fade.m_fWeight=0.5f;
+    assert(BuildPoseSpan(model,1,0,1,0.3f,before,nullptr,nullptr,&newLayer,1,&fade));
+    auto fullInterrupted=std::make_shared<TransitionPose>();
+    assert(CaptureTransitionPose(model,1,0,1,0.3f,&fade,*fullInterrupted,&newLayer,1,true));
+    next.m_pSnapshot=fullInterrupted; next.m_fWeight=0;
+    assert(BuildPoseSpan(model,1,0,0,0,after,nullptr,nullptr,nullptr,0,&next));
+    checkPose(before,after); // same-animation restart during the previous fade
+    next.m_fWeight=1;
+    assert(BuildPoseSpan(model,1,0,1,0.8f,after,nullptr,nullptr,&newLayer,1,&next));
+    assert(BuildPoseSpan(model,1,0,1,0.8f,before,nullptr,nullptr,&newLayer,1));
+    checkPose(before,after);
+
+    // Switching from an ordinary main-only fade to a full snapshot must
+    // preserve the exact pose with its currently active layer as well.
+    fade.m_pSnapshot=snap; fade.m_fWeight=0.25f;
+    assert(BuildPoseSpan(model,1,0,0,0,before,nullptr,nullptr,&newLayer,1,&fade));
+    auto mixed=std::make_shared<TransitionPose>();
+    assert(CaptureTransitionPose(model,1,0,0,0,&fade,*mixed,&newLayer,1,true));
+    next.m_pSnapshot=mixed; next.m_fWeight=0;
+    assert(BuildPoseSpan(model,2,0,0,0,after,nullptr,nullptr,&oldLayer,1,&next));
+    checkPose(before,after);
+
+    // A parent ABC has its own binding block and independent blocks for
+    // inherited animations. The merged animation index is not a local index.
+    an.resize(7);
+    bindings.resize(3);
+    bindings[1].resize(2);
+    bindings[1][0].m_sName="ChildIdle";
+    bindings[1][0].m_Translation[0]=42;
+    bindings[1][1].m_sName="ChildRun";
+    bindings[1][1].m_Translation[0]=-12;
+    bindings[2].resize(1);
+    bindings[2][0].m_sName="ChildIdle";
+    bindings[2][0].m_Translation[0]=99;
+    // The animation and binding lists intentionally have different orders.
+    an[3].m_sName="childrun"; an[3].m_nBindingChild=1; an[3].m_nBindingIndex=0;
+    an[4].m_sName="ChildIdle"; an[4].m_nBindingChild=2; an[4].m_nBindingIndex=0;
+    an[5].m_sName="Missing"; an[5].m_nBindingChild=1; an[5].m_nBindingIndex=0;
+    an[6].m_sName="ChildIdle"; an[6].m_nBindingChild=1; an[6].m_nBindingIndex=0;
+    float inherited[3]={123, 0, 0};
+    if (std::getenv("LT_LEGACYCHILDORIGIN"))
+    {
+        assert(!model.GetOriginOffset(3,inherited));
+        check(inherited[0],123);
+    }
+    else
+    {
+        assert(model.GetOriginOffset(3,inherited)); check(inherited[0],-12);
+        assert(model.GetOriginOffset(4,inherited)); check(inherited[0],99);
+        assert(!model.GetOriginOffset(5,inherited)); check(inherited[0],99);
+        assert(model.GetOriginOffset(6,inherited)); check(inherited[0],42);
+        // Same blended offset is used by renderer and server-side attachments.
+        an[6].m_Keyframes=an[0].m_Keyframes;
+        an[6].m_Transforms=an[0].m_Transforms;
+        auto childSnap=std::make_shared<TransitionPose>();
+        assert(CaptureTransitionPose(model,6,0,1,0.5f,nullptr,*childSnap));
+        check(childSnap->origin[0],42);
+        BlendFrom childFade;
+        childFade.m_nAnim=6; childFade.m_fWeight=0.25f;
+        childFade.m_pSnapshot=childSnap;
+        BlendOriginOffset(model,3,&childFade,inherited); check(inherited[0],28.5f);
+    }
+    assert(model.GetOriginOffset(1,inherited)); check(inherited[0],10);
+    puts("cinematic animation continuity and child binding offsets: PASS");
 }

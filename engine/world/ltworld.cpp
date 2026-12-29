@@ -365,6 +365,7 @@ void CLTWorld::ParseBody(const unsigned char* p, LTWorldModelHeader& m)
             fx.m_sName  = r.Str();
             fx.m_sValue = r.Str();
             sf.m_Effects.push_back(fx);
+            sf.m_Pan.Read(fx.m_sName, fx.m_sValue);
         }
         sf.m_nTrailing = r.U16();
         if (r.Bad()) { m.m_Planes.clear(); m.m_Surfaces.clear(); return; }

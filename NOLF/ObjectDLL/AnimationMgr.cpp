@@ -243,6 +243,17 @@ void CAnimationContext::DisablePitch()
 	g_pModelLT->SetWeightSet(&m_trkPitchUp, m_ahPitchWeightsets[0]);
 }
 
+// Reveal only when the scripted animation has actually been installed.
+static void ReleaseCinematicStage(HOBJECT hObject, HMODELANIM hAnim)
+{
+    if (hAnim == INVALID_MODEL_ANIM) return;
+    uint32 flags2 = 0;
+    if (g_pLTServer->Common()->GetObjectFlags(hObject, OFT_Flags2, flags2) == LT_OK &&
+        (flags2 & FLAG2_CINEMATICSTAGE))
+        g_pLTServer->Common()->SetObjectFlags(hObject, OFT_Flags2,
+                                             flags2 & ~FLAG2_CINEMATICSTAGE);
+}
+
 void CAnimationContext::Update()
 {
 //	g_pLTServer->CPrint("-------------------------");
@@ -409,6 +420,7 @@ void CAnimationContext::Update()
             g_pLTServer->SetModelLooping(m_hObject, LTFALSE);
             g_pLTServer->ResetModelAnimation(m_hObject);
 
+            ReleaseCinematicStage(m_hObject, m_haniSpecial);
 			m_eState = eStateSpecial;
 		}
 		break;
@@ -419,6 +431,7 @@ void CAnimationContext::Update()
             g_pLTServer->SetModelLooping(m_hObject, LTFALSE);
 //          g_pLTServer->ResetModelAnimation(m_hObject);
 
+            ReleaseCinematicStage(m_hObject, m_haniSpecial);
 			m_eState = eStateSpecialLinger;
 		}
 		break;
@@ -429,6 +442,7 @@ void CAnimationContext::Update()
             g_pLTServer->SetModelLooping(m_hObject, LTTRUE);
             g_pLTServer->ResetModelAnimation(m_hObject);
 
+            ReleaseCinematicStage(m_hObject, m_haniSpecial);
 			m_eState = eStateSpecialLoop;
 		}
 		break;

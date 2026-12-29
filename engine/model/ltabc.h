@@ -187,6 +187,10 @@ struct LTABCAnim
     // weight-set index); the v12 field is 200 on 2223, else 0..1500 ms.
     unsigned int                m_nEditWeightSet;   // v11+; ModelEdit only, unused at run time
     unsigned int                m_nInterpMS;        // v12; below v12 the constructor's 200
+    // Animation binding blocks belong to the owning model, not to the
+    // flattened animation array produced by MergeChildAnimations.
+    unsigned int                m_nBindingChild = 0;
+    unsigned int                m_nBindingIndex = 0xFFFFFFFFu;
     std::vector<LTABCKeyframe>  m_Keyframes;
 
     // [node][keyframe]. Sized nNodes x m_Keyframes.size().
@@ -280,7 +284,8 @@ public:
 
     // ⚠️ THE MODEL'S OWN ORIGIN OFFSET -- the vector from the mesh origin to
     // the centre of the box the model declares for itself. It lives in the
-    // AnimBinding for `nAnim` of child model 0, beside the dims, and it is
+    // AnimBinding for the animation in its owning child-model block, beside
+    // the dims (block 0 for local animations). It is
     // NOT always zero:
     //
     //   Doorknob_01L / _01R    (-5.000,  0.000,  0.000)

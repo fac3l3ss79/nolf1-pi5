@@ -64,6 +64,7 @@
 
 #include <string>
 #include <vector>
+#include "ltsurfacepan.h"
 
 class CLTFileMgr;
 
@@ -192,6 +193,7 @@ struct LTWorldSurface
     unsigned int    m_nFlags;
     unsigned char   m_Fixed[14];
     std::vector<LTWorldSurfaceEffect> m_Effects;
+    LTSurfacePan    m_Pan;              // decoded once from the authored effects
     unsigned short  m_nTrailing;
 
     // ⚠️ THE SURFACE'S PLANE (HANDOVER 5fc), the uint16 at offset 2 of the

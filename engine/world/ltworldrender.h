@@ -611,10 +611,10 @@ public:
     // The polygon the following triangles belong to (its index in the
     // model) -- the static recorder keeps it for visibility (5ea).
     virtual void BeginPoly(size_t /*q*/) {}
-    // ⚠️ AN ENVIRONMENT-MAPPED POLYGON (5el) -- its coordinates follow the
-    // eye, so the static recorder takes it OUT (returns true and keeps q)
-    // and the frame draws it; every other sink returns false and gets it.
-    virtual bool DeferEnvPoly(size_t /*q*/) { return false; }
+    // Polygons with dynamic UVs (environment mapping or surface panning)
+    // must be excluded from the static recorder and drawn each frame.
+    // Every other sink returns false and receives their triangles.
+    virtual bool DeferDynamicUVPoly(size_t /*q*/) { return false; }
 };
 
 // ⚠️ LINEAR DEPTH FOG, as the level asks for it (HANDOVER 5bo). Filled by
@@ -1321,10 +1321,10 @@ private:
         std::vector<unsigned int>   m_TriPoly;          // each triangle's polygon (5ea)
         unsigned int                m_nIdxFirst = 0, m_nIdxCount = 0;   // this view's (5ea)
     };
-    // m_EnvPolys: the env-mapped polygons the recorder left out (5el),
-    // drawn every frame from the eye.
+    // m_DynamicUVPolys: environment-mapped or scrolling polygons kept out
+    // of the static cache and drawn with the current UVs each frame.
     struct StaticModel { std::vector<StaticRun> m_Runs; unsigned int m_nTris = 0;
-                         std::vector<int> m_EnvPolys; };
+                         std::vector<int> m_DynamicUVPolys; };
     struct StaticWorld
     {
         bool                        m_bValid  = false;

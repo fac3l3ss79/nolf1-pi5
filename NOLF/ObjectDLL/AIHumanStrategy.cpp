@@ -2,6 +2,7 @@
 
 #include "Stdafx.h"
 #include "AIHumanStrategy.h"
+#include "AICoverMath.h"
 #include "CharacterMgr.h"
 #include "AIHuman.h"
 #include "PlayerObj.h"
@@ -1042,7 +1043,7 @@ LTFLOAT CAIHumanStrategyDodge::GetMovementData()
 	MovementData mdDirection = m_eDirection == eDirectionRight ? mdRight : mdLeft;
 	MovementData mdAction = m_eDodgeAction == eDodgeActionShuffle ? mdShuffle : mdRoll;
 
-	LTFLOAT fTime = 0.0f;
+	LTFLOAT fTime = m_fAnimTimePrev;
 	LTAnimTracker* pTracker;
 	if ( LT_OK == g_pModelLT->GetMainTracker(GetAI()->GetObject(), pTracker) )
 	{
@@ -1052,7 +1053,7 @@ LTFLOAT CAIHumanStrategyDodge::GetMovementData()
 			uint32 nTime;
 			if ( LT_OK == g_pModelLT->GetCurAnimTime(pTracker, nTime) )
 			{
-				fTime = (LTFLOAT)nTime/(LTFLOAT)nLength;
+				fTime = AICoverMath::Progress(m_fAnimTimePrev, nTime, nLength);
 			}
 		}
 	}
@@ -1807,7 +1808,7 @@ LTFLOAT CAIHumanStrategyCover1WayCorner::GetMovementData()
 	MovementData mdDirection = m_eDirection == eDirectionRight ? mdRight : mdLeft;
 	MovementData mdAction = mdCorner;
 
-	LTFLOAT fTime = 0.0f;
+	LTFLOAT fTime = m_fAnimTimePrev;
 	LTAnimTracker* pTracker;
 	if ( LT_OK == g_pModelLT->GetMainTracker(GetAI()->GetObject(), pTracker) )
 	{
@@ -1817,7 +1818,7 @@ LTFLOAT CAIHumanStrategyCover1WayCorner::GetMovementData()
 			uint32 nTime;
 			if ( LT_OK == g_pModelLT->GetCurAnimTime(pTracker, nTime) )
 			{
-				fTime = (LTFLOAT)nTime/(LTFLOAT)nLength;
+				fTime = AICoverMath::Progress(m_fAnimTimePrev, nTime, nLength);
 			}
 		}
 	}
@@ -2053,7 +2054,7 @@ LTFLOAT CAIHumanStrategyCover2WayCorner::GetMovementData()
 	MovementData mdDirection = m_eDirection == eDirectionRight ? mdRight : mdLeft;
 	MovementData mdAction = mdCorner;
 
-	LTFLOAT fTime = 0.0f;
+	LTFLOAT fTime = m_fAnimTimePrev;
 	LTAnimTracker* pTracker;
 	if ( LT_OK == g_pModelLT->GetMainTracker(GetAI()->GetObject(), pTracker) )
 	{
@@ -2063,7 +2064,7 @@ LTFLOAT CAIHumanStrategyCover2WayCorner::GetMovementData()
 			uint32 nTime;
 			if ( LT_OK == g_pModelLT->GetCurAnimTime(pTracker, nTime) )
 			{
-				fTime = (LTFLOAT)nTime/(LTFLOAT)nLength;
+				fTime = AICoverMath::Progress(m_fAnimTimePrev, nTime, nLength);
 			}
 		}
 	}

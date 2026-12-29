@@ -243,13 +243,18 @@ public:
         // elapsed time, so without this every character would sit on frame 0.
         float           m_fAnimStart;
 
-        // ⚠️ THE CROSS-FADE INTO m_nAnim (HANDOVER 5ek): while m_fAnimStart is
-        // still ahead (the blend-in), the pose fades from this animation's
-        // key to m_nAnim's first frame -- the original tracker's m_Prev.
+        // Render-only, not serialized. A saved game never inherits a stage
+        // hold from a previous play session.
+        float           m_fCinematicStageUntil = 0.0f;
+
+        // The visual cross-fade into m_nAnim. Authored fades end at the
+        // animation start; a cinematic visual-only fallback can continue
+        // while the destination is already playing. Not serialized.
         // -1 = nothing to fade from. m_fBlendSec = the blend's whole length.
         int             m_nBlendAnim;
         unsigned int    m_nBlendKey;
         float           m_fBlendSec;
+        float           m_fBlendEnd; // visual fade clock, independent of animation/key time
         std::shared_ptr<const LTModelDraw::TransitionPose> m_pBlendSnapshot;
 
         // ⚠️ CREATED FROM THE WORLD FILE, as opposed to spawned by game code.

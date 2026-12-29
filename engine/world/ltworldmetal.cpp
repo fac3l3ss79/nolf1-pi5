@@ -181,10 +181,10 @@ namespace
             ++m_nTris;
         }
         virtual void BeginPoly(size_t q) { m_nPoly = (unsigned int)q; }
-        // ⚠️ An env-mapped polygon is not baked: its coordinates follow the
-        // eye. Kept, and drawn by the frame (5el).
-        virtual bool DeferEnvPoly(size_t q) { m_EnvPolys.push_back((int)q); return true; }
-        std::vector<int> m_EnvPolys;
+        // Dynamic UVs follow the eye (env maps) or the level clock (pan).
+        // Keep those polygons out of the static vertex buffer.
+        virtual bool DeferDynamicUVPoly(size_t q) { m_DynamicUVPolys.push_back((int)q); return true; }
+        std::vector<int> m_DynamicUVPolys;
         std::map<const LT3DTexture*, std::vector<LTMetalVert> > m_Runs;
         std::map<const LT3DTexture*, std::vector<unsigned int> > m_RunPoly;   // per triangle (5ea)
         unsigned int m_nPoly = 0;
@@ -663,7 +663,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             DrawModel(rt, I, sm[i], tex, rst, 0, &rec);
             StaticModel& out = m_Static.m_Models[i];
             out.m_nTris = rec.m_nTris;
-            out.m_EnvPolys = rec.m_EnvPolys;
+            out.m_DynamicUVPolys = rec.m_DynamicUVPolys;
             for (std::map<const LT3DTexture*, std::vector<LTMetalVert> >::iterator it = rec.m_Runs.begin();
                  it != rec.m_Runs.end(); ++it)
             {
@@ -1115,17 +1115,16 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         flushPending();
         cull.Off();     // 5fh: what follows is DrawModel's, culled on the CPU
 
-        // ⚠️ THE ENVIRONMENT-MAPPED POLYGONS (5el) the recorder left out:
-        // drawn every frame through DrawModel -- the same surface rules --
-        // with their coordinates from the eye, model by model. With the
-        // option off they are ordinary triangles through the same path.
+        // Dynamic-UV polygons left out by the recorder: uninterrupted
+        // texture panning and eye-relative environment mapping are computed
+        // by DrawModel. With env mapping off, those remain ordinary triangles.
         const bool bEnvOn = LTEnvMapsEnabled();
         m_bEnvActive = bEnvOn;
         batch.SetEnv(bEnvOn);
         for (size_t i = 0; i < mdl.size() && i < m_Static.m_Models.size(); ++i)
         {
             const StaticModel& sm = m_Static.m_Models[i];
-            if (sm.m_EnvPolys.empty() || IsSkyModel(&mdl[i])) continue;
+            if (sm.m_DynamicUVPolys.empty() || IsSkyModel(&mdl[i])) continue;
             if (!Drawable(mdl[i], pXform)) continue;
             { float a; if (ModelObjectAlpha(mdl[i], pXform, &a)) continue; }    // pass 4 (5cf)
             const LTWorldModelHeader& M = mdl[i];
@@ -1148,7 +1147,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             batch.SetMVP(pM);
             BrushTint tint(pXform, M);
             tint.Apply();
-            DrawModel(dummy, pM, M, tex, st, &sm.m_EnvPolys, &batch, kPassOpaque);
+            DrawModel(dummy, pM, M, tex, st, &sm.m_DynamicUVPolys, &batch, kPassOpaque);
             batch.Flush(m_MetalTex);
             if (bMoved) LTMetal_SetDynLights(bDynWorld ? &dlWorld : 0);
         }

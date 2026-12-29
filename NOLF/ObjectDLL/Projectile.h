@@ -126,7 +126,7 @@ class CProjectile : public GameBase
         LTBOOL TestInsideObject(HOBJECT hTestObj, AmmoType eAmmoType);
 
         LTBOOL HandleVectorImpact(IntersectInfo & iInfo, LTVector & vFrom, LTVector & vTo);
-        LTBOOL HandlePotentialHitBoxImpact(IntersectInfo & iInfo, LTVector & vFrom);
+        LTBOOL HandlePotentialHitBoxImpact(IntersectInfo & iInfo, LTVector & vFrom, const LTVector& vTo);
         LTBOOL DoLocationBasedImpact(IntersectInfo & iInfo, LTVector & vFrom,
 									ModelSkeleton eModelSkeleton, ModelNode& eModelNode);
 

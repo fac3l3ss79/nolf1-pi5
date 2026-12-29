@@ -531,6 +531,11 @@ LTBOOL CAIHuman::WasSilentKill()
 void CAIHuman::HandleTeleport(const LTVector& vPos)
 {
 	CAI::HandleTeleport(vPos);
+	// Cancel the absolute move and torso-sync request calculated before
+	// the teleport; they would otherwise pull us back to the old location.
+	m_vMovePos = m_vPos;
+	m_bMove = LTFALSE;
+	m_bSyncPosition = LTFALSE;
 	m_bPosDirty = LTTRUE;
 }
 
@@ -539,11 +544,13 @@ void CAIHuman::HandleTeleport(const LTVector& vPos)
 void CAIHuman::HandleTeleport(TeleportPoint* pTeleportPoint)
 {
 	CAI::HandleTeleport(pTeleportPoint);
+	m_vMovePos = m_vPos;
+	m_bMove = LTFALSE;
+	m_bSyncPosition = LTFALSE;
 
-	if ( pTeleportPoint->IsMoveToFloor() )
-	{
-		m_bPosDirty = LTTRUE;
-	}
+	// Only floor-snap if the authored TeleportPoint requests it. A dirty
+	// flag from the previous location must not move this actor again.
+	m_bPosDirty = pTeleportPoint->IsMoveToFloor();
 }
 
 // ----------------------------------------------------------------------- //
@@ -1029,7 +1036,9 @@ void CAIHuman::UpdateMovement()
 		}
 		else if ( !m_bMove )
 		{
-			m_vMovePos = m_vPos;
+			// A keyframer or another script can move this object after the
+			// AI's position snapshot. Ground/nudge from its actual position.
+			g_pLTServer->GetObjectPos(m_hObject, &m_vMovePos);
 		}
 	}
 
@@ -1175,7 +1184,16 @@ void CAIHuman::UpdateAnimation()
 	vOffset.y = 0.0f;
 
 	CCharacterHitBox* pHitBox = (CCharacterHitBox*)g_pLTServer->HandleToObject(m_hHitBox);
-	pHitBox->SetOffset(vOffset);
+    if (pHitBox)
+    {
+        pHitBox->SetOffset(vOffset);
+        // The renderer and hit test must use the same pose AFTER the
+        // animation context has selected the current animation.
+        const LTBOOL bCover = m_pHumanState &&
+            (m_pHumanState->GetType() == CAIHumanState::eStateAttackFromCover ||
+             m_pHumanState->GetType() == CAIHumanState::eStateCover);
+        pHitBox->UpdateCoverPoseBounds(bCover && !m_damage.IsDead());
+    }
 }
 
 // ----------------------------------------------------------------------- //

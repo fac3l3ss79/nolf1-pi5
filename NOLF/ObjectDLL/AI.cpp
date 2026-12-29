@@ -24,6 +24,7 @@
 #include "AINodeMgr.h"
 #include "AIRegion.h"
 #include "Camera.h"
+#include "ltcinematicstage.h"
 
 static CVarTrack g_SenseInfoTrack;
 static CVarTrack g_AccuracyInfoTrack;
@@ -1609,9 +1610,40 @@ void CAI::HandleDetach()
 //
 // ----------------------------------------------------------------------- //
 
+// Arm staging before the explicit relocation, even if the cinematic camera
+// will only be enabled later in this update. A one-shot transition that
+// completed while the AI was asleep is just as stale as a looping idle.
+static void ArmCinematicRelocation(HOBJECT hObject, HSTRING hCinematicExtension,
+                                  const LTVector& vPos)
+{
+    if (!hCinematicExtension ||
+        !(g_pLTServer->GetObjectFlags(hObject) & FLAG_VISIBLE))
+        return;
+
+    LTVector vOldPos;
+    g_pLTServer->GetObjectPos(hObject, &vOldPos);
+    const bool looping = g_pLTServer->GetModelLooping(hObject) != 0;
+    const bool completed = !looping &&
+        (g_pLTServer->GetModelPlaybackState(hObject) & MS_PLAYDONE) != 0;
+    if (!LTCinematicStage::ShouldArm(true, true, looping, completed,
+                                     (vPos - vOldPos).MagSqr()))
+        return;
+
+    uint32 flags2 = 0;
+    if (g_pLTServer->Common()->GetObjectFlags(hObject, OFT_Flags2, flags2) == LT_OK)
+        g_pLTServer->Common()->SetObjectFlags(hObject, OFT_Flags2,
+                                               flags2 | FLAG2_CINEMATICSTAGE);
+}
+
 void CAI::HandleTeleport(const LTVector& vPos)
 {
+    ArmCinematicRelocation(m_hObject, m_hstrCinematicExtension, vPos);
 	g_pLTServer->TeleportObject(m_hObject, &(LTVector&)vPos);
+
+	// A scripted teleport can occur during Update(), after UpdatePosition()
+	// has cached the old location. Do not let later movement or a follow-up
+	// relative command use that old position.
+	g_pLTServer->GetObjectPos(m_hObject, &m_vPos);
 }
 
 // ----------------------------------------------------------------------- //
@@ -1632,8 +1664,22 @@ void CAI::HandleTeleport(TeleportPoint* pTeleportPoint)
     LTRotation rRot;
     g_pLTServer->GetObjectRotation(pTeleportPoint->m_hObject, &rRot);
 
+    ArmCinematicRelocation(m_hObject, m_hstrCinematicExtension, vPos);
+
     g_pLTServer->TeleportObject(m_hObject, &vPos);
     g_pLTServer->SetObjectRotation(m_hObject, &rRot);
+
+    // A named TeleportPoint is an explicit new position AND facing.
+    // Finish any old turn instead of interpolating back towards it.
+    g_pLTServer->GetObjectPos(m_hObject, &m_vPos);
+    g_pLTServer->GetObjectRotation(m_hObject, &m_rRot);
+    g_pMathLT->GetRotationVectors(m_rRot, m_vRight, m_vUp, m_vForward);
+    m_rStartRot = m_rTargetRot = m_rRot;
+    m_vTargetRight = m_vRight;
+    m_vTargetUp = m_vUp;
+    m_vTargetForward = m_vForward;
+    m_fRotationTimer = m_fRotationTime;
+    m_bRotating = LTFALSE;
 }
 
 // ----------------------------------------------------------------------- //

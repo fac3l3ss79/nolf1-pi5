@@ -2,6 +2,7 @@
 
 #include "Stdafx.h"
 #include "AIMovement.h"
+#include "AICoverMath.h"
 #include "AIHuman.h"
 #include "AIDog.h"
 #include "AIPoodle.h"
@@ -1106,10 +1107,7 @@ static const uint32 s_cPistolCornerLeft = sizeof(s_afPistolCornerLeft)/sizeof(fl
 
 LTFLOAT GetMovementData(const float* afData, const uint32 cData, float fTimePrev, float fTime)
 {
-	LTFLOAT fRemainder1 = fTime*cData - int32(fTime*cData);
-	LTFLOAT fRemainder2 = fTimePrev*cData - int32(fTimePrev*cData);
-	return (LTFLOAT)fabs(afData[int(fTime*cData)]+fRemainder1*(afData[int(fTime*cData+1)]-afData[int(fTime*cData)]) -
-						 (afData[int(fTimePrev*cData)]+fRemainder2*(afData[int(fTimePrev*cData+1)]-afData[int(fTimePrev*cData)])));
+	return AICoverMath::Delta(afData, cData, fTimePrev, fTime);
 }
 
 const char* s_aszMovementData[] =

@@ -10,6 +10,7 @@
 #include "lithtech.h"
 
 #include "ltserverhost.h"
+#include "ltcinematicstage.h"
 #include "ltserverobjects.h"
 #include "ltserverphysics.h"
 #include "ltserverbrush.h"
@@ -100,6 +101,38 @@ namespace
     // above that point fails to compile for a reason that reads like a missing
     // header. This file has now been reordered four times for exactly that.
     typedef CLTServerObjects::Record SRec;
+
+    // A staging request can be armed before a camera becomes live.
+    // Animation selection/release must see it even before the camera does.
+    static bool LTHost_CinematicStagePending(const SRec* p)
+    {
+        return p && LTCinematicStage::Pending(p->m_fCinematicStageUntil,
+                                                LTServerHost_Time());
+    }
+
+    // A staged actor is hidden only while a live cinematic camera exists.
+    // The short deadline is a fail-open guard for missing/cancelled cues.
+    static bool LTHost_CinematicStageActive(const SRec* p)
+    {
+        return LTHost_CinematicStagePending(p) &&
+               LTServerHost_GetLiveCameraTransform(nullptr, nullptr);
+    }
+
+    static void LTHost_SetCinematicStage(SRec* p, bool hold)
+    {
+        static const bool off = getenv("LT_NOCINESTAGING") != nullptr;
+        if (off) return;
+        const float now = LTServerHost_Time();
+        const bool active = LTCinematicStage::Pending(p->m_fCinematicStageUntil, now);
+        if (hold && !active) p->m_fCinematicStageUntil = now + 2.5f;
+        else if (!hold) p->m_fCinematicStageUntil = 0.0f;
+        if (getenv("LT_CINESTAGETRACE") && hold != active)
+        {
+            printf("[CINESTAGE] t=%.3f %s '%s' anim %d\n", now,
+                   hold ? "hold" : "release", p->m_sName.c_str(), p->m_nAnim);
+            fflush(stdout);
+        }
+    }
 
     // ⚠️ THE TWO CALLS THAT TURN A CLASS TABLE INTO A GAME. `CreatePlayer` asks
     // for "CPlayerObj" and gives up the moment GetClass returns null, which is
@@ -1602,7 +1635,12 @@ namespace
             dwFlags = 0;
             if (!p) return LT_ERROR;
             if (flagType == OFT_Flags)  { dwFlags = p->m_Flags;  return LT_OK; }
-            if (flagType == OFT_Flags2) { dwFlags = p->m_Flags2; return LT_OK; }
+            if (flagType == OFT_Flags2)
+            {
+                dwFlags = p->m_Flags2 & ~FLAG2_CINEMATICSTAGE;
+                if (LTHost_CinematicStagePending(p)) dwFlags |= FLAG2_CINEMATICSTAGE;
+                return LT_OK;
+            }
             return LT_ERROR;
         }
 
@@ -1612,7 +1650,12 @@ namespace
             SRec* p = CLTServerObjects::FromHandle(hObj);
             if (!p) return LT_ERROR;
             if (flagType == OFT_Flags)  { p->m_Flags  = dwFlags; return LT_OK; }
-            if (flagType == OFT_Flags2) { p->m_Flags2 = dwFlags; return LT_OK; }
+            if (flagType == OFT_Flags2)
+            {
+                LTHost_SetCinematicStage(p, (dwFlags & FLAG2_CINEMATICSTAGE) != 0);
+                p->m_Flags2 = dwFlags & ~FLAG2_CINEMATICSTAGE;
+                return LT_OK;
+            }
             return LT_ERROR;
         }
 
@@ -1761,40 +1804,109 @@ namespace
 
     static bool LTHost_CrossFadeOf(const SRec* p, int nAnim, LTModelDraw::BlendFrom* pOut);
 
-    static void LTHost_OpenCrossFade(SRec* p, int nPrev, float fPrevStart, float fNewStart)
+    void LTHost_LayersFor(const SRec* p, std::vector<LTDynamicLayer>& out);
+
+    static bool LTHost_CinematicSmoothing(const SRec* p)
+    {
+        static const bool off = getenv("LT_NOCINEANIMSMOOTH") ||
+            getenv("LT_NOANIMBLEND") || getenv("LT_LEGACYANIMFADE");
+        return !off && !LTHost_CrossFadeOff() && p &&
+            (p->m_Flags & FLAG_ANIMTRANSITION) &&
+            ClassIsA(p->m_pClass, "CCharacter") &&
+            !ClassIsA(p->m_pClass, "CPlayerObj") &&
+            LTServerHost_GetLiveCameraTransform(nullptr, nullptr);
+    }
+
+    static void LTHost_OpenCrossFade(SRec* p, int nPrev, float fPrevStart,
+                                     float fNewStart, int nNew,
+                                     const char* reason = "switch")
     {
         LTModelDraw::BlendFrom previous;
         const bool bInterrupted = LTHost_CrossFadeOf(p, nPrev, &previous);
         p->m_nBlendAnim = -1;
         p->m_pBlendSnapshot.reset();
-        if (LTHost_CrossFadeOff() || nPrev < 0 || fNewStart <= g_fServerTime) return;
+        // Preserve the staged entrance's initial pose after a relocation.
+        if (LTHost_CinematicStagePending(p) || LTHost_CrossFadeOff() ||
+            nPrev < 0 || nNew < 0) return;
+        const bool cine = LTHost_CinematicSmoothing(p);
+        const float authored = fNewStart - g_fServerTime;
+        // Only a visual fallback: the incoming animation, model keys and
+        // PLAYDONE retain their original clock. Authored fades stay intact.
+        const float duration = authored > 0.0f ? authored : (cine ? 0.15f : 0.0f);
+        if (duration <= 0.0f) return;
         const CLTABCModel* pModel = LTScene_ModelForFile(p->m_sFilename.c_str());
-        if (!pModel || (size_t)nPrev >= pModel->GetAnims().size()) return;
+        if (!pModel || (size_t)nPrev >= pModel->GetAnims().size() ||
+            (size_t)nNew >= pModel->GetAnims().size()) return;
         unsigned k0 = 0, k1 = 0;
         float f = 0.0f;
         LTModelDraw::PoseKeys(*pModel, (unsigned)nPrev, LTHost_AnimElapsed(fPrevStart),
                               p->m_bAnimLooping, &k0, &k1, &f);
         p->m_nBlendAnim = nPrev;
         p->m_nBlendKey  = (f > 0.0f) ? k1 : k0;
-        p->m_fBlendSec  = fNewStart - g_fServerTime;
-        // The old single-key path jumped to k1 as soon as f was nonzero.
-        // Freeze the actual interpolated pose, once per transition. If a
-        // new transition interrupts this one, sample the in-progress fade.
+        p->m_fBlendSec  = duration;
+        p->m_fBlendEnd  = authored > 0.0f ? fNewStart : g_fServerTime + duration;
+
         static const bool bLegacy = getenv("LT_LEGACYANIMFADE") != nullptr;
         if (!bLegacy)
         {
+            const bool composed = cine || (bInterrupted && previous.m_pSnapshot &&
+                                           previous.m_pSnapshot->includesLayers);
+            std::vector<LTModelDraw::Layer> layers;
+            if (composed)
+            {
+                std::vector<LTDynamicLayer> dl;
+                LTHost_LayersFor(p, dl);
+                for (const auto& d : dl)
+                {
+                    if ((size_t)d.m_nAnim >= pModel->GetAnims().size()) continue;
+                    LTModelDraw::Layer layer;
+                    layer.m_nAnim = (unsigned)d.m_nAnim;
+                    layer.m_nWeightSet = d.m_nWeightSet;
+                    LTModelDraw::SetLayerTime(layer, *pModel, d.m_fAnimTime, d.m_bLooping);
+                    layers.push_back(layer);
+                }
+            }
             auto snapshot = std::make_shared<LTModelDraw::TransitionPose>();
             if (LTModelDraw::CaptureTransitionPose(*pModel, (unsigned)nPrev, k0, k1, f,
-                                                  bInterrupted ? &previous : nullptr, *snapshot))
+                    bInterrupted ? &previous : nullptr, *snapshot,
+                    layers.data(), (unsigned)layers.size(), composed))
                 p->m_pBlendSnapshot = snapshot;
         }
+        static const bool trace = getenv("LT_CINEANIMTRACE") != nullptr;
+        if (trace && cine)
+        {
+            const auto& anims = pModel->GetAnims();
+            printf("[CINEANIM] t=%.3f actor='%s' model='%s' %s '%s'@%.3fs -> '%s' fade=%.0fms %s%s\n",
+                   g_fServerTime, p->m_sName.c_str(), p->m_sFilename.c_str(), reason,
+                   anims[nPrev].m_sName.c_str(), LTHost_AnimElapsed(fPrevStart),
+                   anims[nNew].m_sName.c_str(), duration * 1000.0f,
+                   authored > 0.0f ? "authored" : "visual-only",
+                   bInterrupted ? " interrupted" : "");
+            fflush(stdout);
+        }
+    }
+
+    static void LTHost_ResetMainAnim(SRec* p)
+    {
+        // The usual SetAnimation/Reset pair within one update must not
+        // discard the newly opened fade. Nor rewind a pending authored blend.
+        if (p->m_fAnimStart >= g_fServerTime) return;
+        if (LTHost_CinematicSmoothing(p))
+            LTHost_OpenCrossFade(p, p->m_nAnim, p->m_fAnimStart, g_fServerTime,
+                                 p->m_nAnim, "restart");
+        else
+        {
+            p->m_nBlendAnim = -1;
+            p->m_pBlendSnapshot.reset();
+        }
+        p->m_fAnimStart = g_fServerTime;
     }
 
     // The fade NOW, for a pose of animation nAnim: false when there is none.
     static bool LTHost_CrossFadeOf(const SRec* p, int nAnim, LTModelDraw::BlendFrom* pOut)
     {
         if (p->m_nBlendAnim < 0 || nAnim != p->m_nAnim || p->m_fBlendSec <= 0.0f) return false;
-        const float fLeft = p->m_fAnimStart - g_fServerTime;
+        const float fLeft = p->m_fBlendEnd - g_fServerTime;
         if (fLeft <= 0.0f) return false;
         float w = 1.0f - fLeft / p->m_fBlendSec;
         if (w >= 1.0f) return false;
@@ -2137,7 +2249,7 @@ namespace
             const float fStart = LTHost_AnimStartAfterBlend(t->m_pRec, Anim(t), n);
             if (t->m_bMain)
             {
-                LTHost_OpenCrossFade(t->m_pRec, t->m_pRec->m_nAnim, t->m_pRec->m_fAnimStart, fStart);
+                LTHost_OpenCrossFade(t->m_pRec, t->m_pRec->m_nAnim, t->m_pRec->m_fAnimStart, fStart, n);
                 t->m_pRec->m_nAnim = n; t->m_pRec->m_fAnimStart = fStart;
             }
             else            { t->m_nAnim = n; t->m_fStart = fStart; }
@@ -2151,8 +2263,8 @@ namespace
             if (!t) return LT_ERROR;
             // trk_Reset rewinds the animation but leaves a running blend-in
             // running (it does not touch the interpolation counter).
-            float& fStart = t->m_bMain ? t->m_pRec->m_fAnimStart : t->m_fStart;
-            if (fStart <= g_fServerTime) fStart = g_fServerTime;
+            if (t->m_bMain) LTHost_ResetMainAnim(t->m_pRec);
+            else if (t->m_fStart <= g_fServerTime) t->m_fStart = g_fServerTime;
             return LT_OK;
         }
 
@@ -4008,6 +4120,8 @@ namespace
                 pTarget->m_nAnim        = r.nAnim;
                 pTarget->m_bAnimLooping = (r.nAnimLoop != 0);
                 pTarget->m_fAnimStart   = g_fServerTime - r.fAnimElapsed;
+                pTarget->m_nBlendAnim   = -1;
+                pTarget->m_pBlendSnapshot.reset();
                 LTHost_KeysDeliveredToNow(pTarget);
                 if (r.nAnim >= 0) ++nAnimRestored;
             }
@@ -5074,7 +5188,7 @@ namespace
             if (n != p->m_nAnim)
             {
                 const float fStart = LTHost_AnimStartAfterBlend(p, p->m_nAnim, n);
-                LTHost_OpenCrossFade(p, p->m_nAnim, p->m_fAnimStart, fStart);
+                LTHost_OpenCrossFade(p, p->m_nAnim, p->m_fAnimStart, fStart, n);
                 p->m_fAnimStart = fStart;
             }
             p->m_nAnim = n;
@@ -5144,7 +5258,7 @@ namespace
             // what the client's SetAnim treats as a restart.
             // play it again from the top -- a blend-in still running stays
             // (trk_Reset does not touch the interpolation counter)
-            if (p->m_fAnimStart <= g_fServerTime) p->m_fAnimStart = g_fServerTime;
+            LTHost_ResetMainAnim(p);
             return LT_OK;
         }
 
@@ -5968,6 +6082,20 @@ namespace
         return 0;
     }
 
+    // Suppress a staged actor and its attached accessories together.
+    // Walk only live parents, with a bound to tolerate malformed links.
+    static bool LTHost_CinematicStageHides(const SRec* p)
+    {
+        for (unsigned depth = 0; p && depth < 16; ++depth)
+        {
+            if (LTHost_CinematicStageActive(p)) return true;
+            const Attach* a = AttachOfChild(p);
+            if (!a || !a->pParent || !g_Objects.IsLive(a->pParent)) break;
+            p = a->pParent;
+        }
+        return false;
+    }
+
     LTRESULT LTHost_CreateAttachment(HOBJECT hParent, HOBJECT hChild, char* pSocketName,
                                      LTVector* pOffset, LTRotation* pRotOffset,
                                      HATTACHMENT* pAttachment)
@@ -6353,10 +6481,16 @@ namespace
         return ok ? LT_OK : LT_ERROR;
     }
 
-    bool PlaceAttached(SRec* pChild, float* pPos, float* pQuat)
+    bool PlaceAttached(SRec* pChild, float* pPos, float* pQuat, bool* staged = nullptr)
     {
         Attach* a = AttachOfChild(pChild);
-        if (!a || !a->pParent || !g_Objects.IsLive(a->pParent)) return false;
+        const bool validParent = a && a->pParent && g_Objects.IsLive(a->pParent);
+        // Reuse the attachment lookup so ordinary models do not incur a
+        // second linear search in the renderer.
+        if (staged)
+            *staged = LTHost_CinematicStageActive(pChild) ||
+                      (validParent && LTHost_CinematicStageHides(a->pParent));
+        if (!validParent) return false;
         static const bool s_bNoFree = (getenv("LT_NOFREEATTACH") != 0);
         if (a->sSocket.empty())
         {
@@ -6400,6 +6534,29 @@ namespace
         {
             SRec* p = g_Objects.RecordAt(i);
             if (!p || !g_Objects.IsLive(p) || !p->m_pGame || !p->m_pClass) return false;
+            static const char* cinePosTrace = getenv("LT_CINEPOSTRACE");
+            if (cinePosTrace && *cinePosTrace &&
+                strcasestr(p->m_sFilename.c_str(), cinePosTrace) &&
+                !LTWorldPortalPass())
+            {
+                static std::map<const SRec*, float> lastSample;
+                const auto it = lastSample.find(p);
+                if (it == lastSample.end() || it->second != g_fServerTime)
+                {
+                    lastSample[p] = g_fServerTime;
+                    float camera[3] = {0, 0, 0};
+                    const bool cine = LTServerHost_GetLiveCameraTransform(camera, nullptr);
+                    printf("[CINEPOS/S] t=%.3f actor='%s' anim=%d elapsed=%.3f loop=%d visible=%d staged=%d pos=(%.3f %.3f %.3f) rot=(%.4f %.4f %.4f %.4f) cine=%d camera=(%.3f %.3f %.3f)\n",
+                           g_fServerTime, p->m_sName.c_str(), p->m_nAnim,
+                           LTHost_AnimElapsed(p->m_fAnimStart), (int)p->m_bAnimLooping,
+                           (int)((p->m_Flags & FLAG_VISIBLE) != 0),
+                           (int)LTHost_CinematicStageActive(p),
+                           p->m_Pos[0], p->m_Pos[1], p->m_Pos[2],
+                           p->m_Rot[0], p->m_Rot[1], p->m_Rot[2], p->m_Rot[3],
+                           (int)cine, camera[0], camera[1], camera[2]);
+                    fflush(stdout);
+                }
+            }
             // ⚠️ IN A MIRROR (5df) LT2 draws FLAG_PORTALVISIBLE objects too --
             // "Draw in portals even if the object is invisible" (ltbasedefs.h).
             // No server object here sets FLAG2_PORTALINVISIBLE (only client
@@ -6465,9 +6622,10 @@ namespace
             // ⚠️ AN ATTACHED OBJECT IS WHERE ITS PARENT'S SOCKET IS -- see
             // PlaceAttached. Written back to the record too, so the game's
             // own GetObjectPos agrees with what is drawn.
+            bool staged = false;
             {
                 float ap[3], aq[4];
-                const bool placed = PlaceAttached(p, ap, aq);
+                const bool placed = PlaceAttached(p, ap, aq, &staged);
                 if (placed)
                 {
                     for (int k = 0; k < 3; ++k) p->m_Pos[k] = ap[k];
@@ -6511,6 +6669,8 @@ namespace
                     if (reason && !oldHHVis) return false;
                 }
             }
+
+            if (staged) return false;
 
             out.sModel = p->m_sFilename;
             out.sSkins.clear();
@@ -6654,15 +6814,18 @@ namespace
             if (p->m_bFromWorld || p->m_sFilename.empty() || p->m_bLookUnknown) return false;
             const bool bPortal = LTWorldPortalPass();
             if (!(p->m_Flags & (bPortal ? (FLAG_VISIBLE | FLAG_PORTALVISIBLE) : FLAG_VISIBLE))) return false;
+            bool staged = false;
             {
                 float ap[3], aq[4];
-                if (PlaceAttached(p, ap, aq))
+                if (PlaceAttached(p, ap, aq, &staged))
                 {
                     for (int k = 0; k < 3; ++k) p->m_Pos[k] = ap[k];
                     for (int k = 0; k < 4; ++k) p->m_Rot[k] = aq[k];
                     p->m_bEverMoved = true;     // attachments are teleported (5fj)
                 }
             }
+            if (staged) return false;
+
             out = LTDynamicSprite();
             out.m_Draw.m_sSprite  = LTScene_SpriteFrame(p->m_sFilename, LTHost_AnimElapsed(p->m_fSprStart) * 1000.0);
             out.m_Draw.m_fScaleX  = p->m_Scale[0] > 0.0f ? p->m_Scale[0] : 1.0f;

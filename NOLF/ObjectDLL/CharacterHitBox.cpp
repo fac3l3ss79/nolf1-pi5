@@ -12,6 +12,7 @@
 
 #include "Stdafx.h"
 #include "CharacterHitBox.h"
+#include "AICoverMath.h"
 #include "Character.h"
 #include "Body.h"
 #include "Projectile.h"
@@ -47,6 +48,7 @@ CCharacterHitBox::CCharacterHitBox() : GameBase(OT_NORMAL)
     m_hModel = LTNULL;
 	m_vOffset.Init();
 	m_bCanActivate = LTTRUE;
+    m_bCoverPoseBounds = LTFALSE;
 
     m_NodeRadiusList.Init(LTTRUE);
 }
@@ -204,7 +206,7 @@ LTVector CCharacterHitBox::GetBoundingBoxColor()
 // ----------------------------------------------------------------------- //
 
 LTBOOL CCharacterHitBox::HandleImpact(CProjectile* pProj, IntersectInfo & iInfo,
-                                     LTVector vDir, LTVector & vFrom)
+                                     LTVector vDir, LTVector & vFrom, const LTVector& vTo)
 {
     if (!pProj || !m_hModel) return LTFALSE;
 
@@ -223,7 +225,7 @@ LTBOOL CCharacterHitBox::HandleImpact(CProjectile* pProj, IntersectInfo & iInfo,
 		}
 		else
 		{
-			bHitSomething = HandleVectorImpact(pProj, iInfo, vDir, vFrom, eModelNode);
+			bHitSomething = HandleVectorImpact(pProj, iInfo, vDir, vFrom, vTo, eModelNode);
 		}
 
 		EndTimingCounter("CCharacterHitBox::HandleImpact()");
@@ -264,8 +266,33 @@ LTBOOL CCharacterHitBox::HandleImpact(CProjectile* pProj, IntersectInfo & iInfo,
 //
 // ----------------------------------------------------------------------- //
 
+// Only geometry that can obstruct the visible part of a character. The
+// usual vector query still owns penetration, friendly-fire and attachments.
+static LTBOOL CoverGeometryFilter(HOBJECT hObject, void* pUserData)
+{
+    if (!hObject || hObject == (HOBJECT)pUserData ||
+        IsCharacter(hObject) || IsBody(hObject) || IsCharacterHitBox(hObject) ||
+        IsKindOf(hObject, "Intelligence"))
+        return LTFALSE;
+    return (g_pLTServer->GetObjectFlags(hObject) & (FLAG_SOLID | FLAG_RAYHIT)) != 0;
+}
+
+static bool CoverNodeVisible(const LTVector& from, const LTVector& entry,
+                             HOBJECT hShooter)
+{
+    if ((entry - from).MagSqr() < 0.0001f) return true;
+    IntersectQuery query;
+    IntersectInfo obstruction;
+    query.m_From = from;
+    query.m_To = entry;
+    query.m_Flags = INTERSECT_OBJECTS | IGNORE_NONSOLID | INTERSECT_HPOLY;
+    query.m_FilterFn = CoverGeometryFilter;
+    query.m_pUserData = hShooter;
+    return !g_pLTServer->IntersectSegment(&query, &obstruction);
+}
+
 LTBOOL CCharacterHitBox::HandleVectorImpact(CProjectile* pProj, IntersectInfo& iInfo, LTVector& vDir,
-                                           LTVector& vFrom, ModelNode& eModelNode)
+                                           LTVector& vFrom, const LTVector& vTo, ModelNode& eModelNode)
 {
 	ModelSkeleton eModelSkeleton = GetModelSkeleton();
 
@@ -279,6 +306,9 @@ LTBOOL CCharacterHitBox::HandleVectorImpact(CProjectile* pProj, IntersectInfo& i
     const char* szNodeName = LTNULL;
 
 	ModelNode aHitNodes[64];
+    float aEntryDist[64];
+    float chosenEntry = 0.0f;
+    const float segmentLength = vDir.Dot(vTo - vFrom);
 	int cHitNodes = 0;
 
 	{for (int iNode = 0; iNode < cNodes; iNode++)
@@ -291,10 +321,10 @@ LTBOOL CCharacterHitBox::HandleVectorImpact(CProjectile* pProj, IntersectInfo& i
             ILTModel* pModelLT = g_pLTServer->GetModelLT();
 
 			HMODELNODE hNode;
-			pModelLT->GetNode(m_hModel, (char*)szNodeName, hNode);
+			if (pModelLT->GetNode(m_hModel, (char*)szNodeName, hNode) != LT_OK) continue;
 
 			LTransform transform;
-            pModelLT->GetNodeTransform(m_hModel, hNode, transform, LTTRUE);
+            if (pModelLT->GetNodeTransform(m_hModel, hNode, transform, LTTRUE) != LT_OK) continue;
 
             LTVector vPos;
             LTRotation rRot;
@@ -303,17 +333,27 @@ LTBOOL CCharacterHitBox::HandleVectorImpact(CProjectile* pProj, IntersectInfo& i
 
             LTFLOAT fNodeRadius = GetNodeRadius(eModelSkeleton, eCurrentNode);
 
-            const LTVector vRelativeNodePos = vPos - iInfo.m_Point;
+            const LTVector vRelativeNodePos = vPos - (m_bCoverPoseBounds ? vFrom : iInfo.m_Point);
 
 			// Distance along ray to point of closest approach to node point
 
             const LTFLOAT fRayDist = vDir.Dot(vRelativeNodePos);
             const LTFLOAT fDistSqr = (vDir*fRayDist - vRelativeNodePos).MagSqr();
 
-			if (fDistSqr < fNodeRadius*fNodeRadius)
-			{
-				aHitNodes[cHitNodes++] = (ModelNode)iNode;
-			}
+            float entry = 0.0f;
+            bool hit = fDistSqr < fNodeRadius*fNodeRadius;
+            if (m_bCoverPoseBounds)
+            {
+                hit = AICoverMath::SphereEntry(fRayDist, fDistSqr, fNodeRadius,
+                                              segmentLength, entry);
+                if (hit && !CoverNodeVisible(vFrom, vFrom + vDir*entry, pProj->GetFiredFrom()))
+                    hit = false;
+            }
+            if (hit && cHitNodes < 64)
+            {
+                aEntryDist[cHitNodes] = entry;
+                aHitNodes[cHitNodes++] = (ModelNode)iNode;
+            }
 		}
 	}}
 
@@ -334,6 +374,7 @@ LTBOOL CCharacterHitBox::HandleVectorImpact(CProjectile* pProj, IntersectInfo& i
 		{
 			eModelNode = (ModelNode)aHitNodes[iNode];
 			fMaxPriority = fPriority;
+            chosenEntry = aEntryDist[iNode];
 		}
 	}}
 
@@ -347,6 +388,7 @@ LTBOOL CCharacterHitBox::HandleVectorImpact(CProjectile* pProj, IntersectInfo& i
 		// Set the hit object as us ... attachments may change this
 
 		iInfo.m_hObject = m_hModel;
+        if (m_bCoverPoseBounds) iInfo.m_Point = vFrom + vDir*chosenEntry;
 
 		// Let the character/body prop's attachments handle the impact...
 
@@ -390,7 +432,7 @@ LTBOOL CCharacterHitBox::HandleVectorImpact(CProjectile* pProj, IntersectInfo& i
 		VEC_MULSCALAR(vProjection, vDir, vObjDims.z*2.0f/vAbsDir.z);
 	}
 */
-	vFrom = iInfo.m_Point + vDir*5.0f;
+	vFrom = iInfo.m_Point + vDir*(m_bCoverPoseBounds ? 0.01f : 5.0f);
 
     return LTFALSE;
 }
@@ -843,7 +885,7 @@ void CCharacterHitBox::Update()
 
 	g_pLTServer->GetObjectPos(m_hObject, &vMyPos);
 
-	if ((vPos - vMyPos).MagSqr() > 0.1)
+	if (!m_bCoverPoseBounds && (vPos - vMyPos).MagSqr() > 0.1)
 	{
 		g_pLTServer->SetObjectPos(m_hObject, &vPos);
 	}
@@ -860,6 +902,67 @@ void CCharacterHitBox::Update()
 	}
 }
 
+
+
+// The old hitbox was a fixed 1.2x physics AABB around the model origin.
+// In cover animations the posed bones can extend beyond it. Include the
+// existing authored hit spheres, without changing their radius or damage.
+// Called only for human AI, and sampling every node only while using cover.
+void CCharacterHitBox::UpdateCoverPoseBounds(LTBOOL bCover)
+{
+    if (!m_hModel || !m_hObject) return;
+
+    static const bool off = getenv("LT_LEGACYCOVERHITBOX") != NULL;
+    if (off) return;
+    bCover = bCover && UsingHitDetection();
+
+    LTVector center, dims;
+    g_pLTServer->GetObjectPos(m_hModel, &center);
+    center += m_vOffset;
+    g_pLTServer->GetObjectDims(m_hModel, &dims);
+    dims *= 1.2f;
+    LTVector lo = center - dims;
+    LTVector hi = center + dims;
+
+    if (bCover)
+    {
+        const ModelSkeleton skeleton = GetModelSkeleton();
+        const int count = g_pModelButeMgr->GetSkeletonNumNodes(skeleton);
+        ILTModel* model = g_pLTServer->GetModelLT();
+        for (int i = 0; i < count; ++i)
+        {
+            const ModelNode id = (ModelNode)i;
+            const char* name = g_pModelButeMgr->GetSkeletonNodeName(skeleton, id);
+            const float radius = GetNodeRadius(skeleton, id);
+            if (!name || !(radius > 0.0f) || !std::isfinite(radius)) continue;
+            HMODELNODE node;
+            LTransform transform;
+            if (model->GetNode(m_hModel, (char*)name, node) != LT_OK ||
+                model->GetNodeTransform(m_hModel, node, transform, LTTRUE) != LT_OK) continue;
+            LTVector p;
+            if (g_pLTServer->GetTransformLT()->GetPos(transform, p) != LT_OK) continue;
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+            for (int axis = 0; axis < 3; ++axis)
+                AICoverMath::IncludeSphere(p[axis], radius, lo[axis], hi[axis]);
+        }
+    }
+
+    // The box is only the broad phase. Its original shape is restored as
+    // soon as the AI leaves cover, with no change to physical movement dims.
+    const LTVector pos = (lo + hi) * 0.5f;
+    LTVector half = (hi - lo) * 0.5f;
+    LTVector currentPos, currentDims;
+    g_pLTServer->GetObjectPos(m_hObject, &currentPos);
+    g_pLTServer->GetObjectDims(m_hObject, &currentDims);
+    if ((half - currentDims).MagSqr() > 0.0001f)
+        g_pLTServer->SetObjectDims(m_hObject, &half);
+    if ((pos - currentPos).MagSqr() > 0.0001f)
+    {
+        LTVector newPos = pos;
+        g_pLTServer->SetObjectPos(m_hObject, &newPos);
+    }
+    m_bCoverPoseBounds = bCover;
+}
 
 
 // ----------------------------------------------------------------------- //

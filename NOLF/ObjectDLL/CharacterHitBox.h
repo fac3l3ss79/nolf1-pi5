@@ -51,9 +51,10 @@ class CCharacterHitBox : public GameBase
         void  SetOffset(LTVector vOffset) { m_vOffset = vOffset; }
 
 		void  Update();
+        void UpdateCoverPoseBounds(LTBOOL bCover);
 
         LTBOOL HandleImpact(CProjectile* pProj, IntersectInfo & iInfo,
-            LTVector vDir, LTVector & vFrom);
+            LTVector vDir, LTVector & vFrom, const LTVector& vTo);
 
         LTBOOL DidProjectileImpact(CProjectile* pProjectile);
 
@@ -70,7 +71,7 @@ class CCharacterHitBox : public GameBase
         virtual	LTVector GetBoundingBoxColor();
 
         LTBOOL  HandleVectorImpact(CProjectile* pProj, IntersectInfo& iInfo, LTVector& vDir,
-            LTVector& vFrom, ModelNode& eModelNode);
+            LTVector& vFrom, const LTVector& vTo, ModelNode& eModelNode);
 
         LTBOOL  UsingHitDetection();
 		void	SetModelNodeLastHit(ModelNode eModelNode);
@@ -88,6 +89,7 @@ class CCharacterHitBox : public GameBase
 		CTList<NodeRadiusStruct*>	m_NodeRadiusList;
 
 		LTBOOL m_bCanActivate;
+        LTBOOL m_bCoverPoseBounds; // derived; not part of save data
 
 		void CreateNodeRadiusModels();
 		void RemoveNodeRadiusModels();

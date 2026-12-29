@@ -15,6 +15,7 @@ The upstream Metal renderer has been adapted to OpenGL ES 3.1 for the VideoCore 
 - Improved model lighting, translucency, scripted brush colour/indicator lights, environmental reflections and additive flares.
 - More reliable mouse capture, movement unlock, interaction feedback and paginated intelligence messages.
 - Improved dialogue skipping, attachment visibility/transforms, and character animation cross-fades.
+- Time-based BSP texture panning for level-authored scrolling surfaces; retains GPU caching for static geometry.
 - Optional VideoCore-friendly skinning, planar-reflection scaling, filtering/MSAA, atmospheric effects, particle ordering and spatial audio controls.
 - Native graphical launcher (`launch-rpi5.py`) alongside the existing shell launcher.
 
@@ -93,6 +94,10 @@ switches.
   [graphical launcher](README-rpi5-stage10-launcher.md).
 - `LT_LEGACYANIMFADE=1` restores the old single-key animation fade for
   comparison when investigating cinematic transitions.
+- `LT_SURFACEPAN_SCALE=0` disables the new BSP panning for comparison.
+  The default is 1; signed fractional values adjust its speed or direction.
+  `LT_SURFACEPAN_TRACE=1` logs the level's authored pan records at load time.
+  The original DX renderer's exact speed units still need a gameplay comparison.
 
 ## Credits and game data
 
