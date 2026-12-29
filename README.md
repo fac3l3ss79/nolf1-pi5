@@ -11,8 +11,6 @@ Gameplay and cinematic screenshots captured on Raspberry Pi 5 during development
 | Morocco — rooftops | UNITY headquarters |
 | --- | --- |
 | [![Morocco rooftops](screenshots/pi5-morocco-rooftops.webp)](screenshots/pi5-morocco-rooftops.webp) | [![UNITY headquarters interior](screenshots/pi5-unity-headquarters.webp)](screenshots/pi5-unity-headquarters.webp) |
-| **Snowy night** | **Night-time water reflections** |
-| [![Snowy night cinematic](screenshots/pi5-snowy-night.webp)](screenshots/pi5-snowy-night.webp) | [![Moon and water reflections](screenshots/pi5-water-reflections.webp)](screenshots/pi5-water-reflections.webp) |
 | **Training range** | **Morocco — cinematic** |
 | [![Training range](screenshots/pi5-training-range.webp)](screenshots/pi5-training-range.webp) | [![Morocco car cinematic](screenshots/pi5-morocco-cinematic.webp)](screenshots/pi5-morocco-cinematic.webp) |
 
