@@ -25,6 +25,7 @@ Gameplay and cinematic screenshots captured on Raspberry Pi 5 during development
 - Improved model lighting, translucency, scripted brush colour/indicator lights, environmental reflections and additive flares.
 - More reliable mouse capture, movement unlock, interaction feedback and paginated intelligence messages.
 - Improved dialogue skipping, attachment visibility/transforms, and character animation cross-fades.
+- Removed the port's temporary cinematic actor-hiding mechanism; cutscene visibility follows the game's normal object flags and scripted movement.
 - More robust character hitbox ownership and restoration, death reactions and mission-failure recovery.
 - Security-camera line-of-sight and detection timing repairs, preserving authored difficulty settings.
 - Time-based BSP texture panning for level-authored scrolling surfaces; retains GPU caching for static geometry.

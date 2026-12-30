@@ -1203,10 +1203,6 @@
 												// only render it when processing sky objects.
 
 
-	// Local port: transient renderer-only cinematic staging request. The
-	// server consumes this bit rather than persisting it in object flags.
-	#define FLAG2_CINEMATICSTAGE (1u<<30)
-
 	// Different object types.  Some can only be created on the client.
 	#define OT_NORMAL			0	// Invisible object.  Note, client's aren't told about
 									// these when they're created on the server! 

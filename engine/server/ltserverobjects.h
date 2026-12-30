@@ -243,10 +243,6 @@ public:
         // elapsed time, so without this every character would sit on frame 0.
         float           m_fAnimStart;
 
-        // Render-only, not serialized. A saved game never inherits a stage
-        // hold from a previous play session.
-        float           m_fCinematicStageUntil = 0.0f;
-
         // The visual cross-fade into m_nAnim. Authored fades end at the
         // animation start; a cinematic visual-only fallback can continue
         // while the destination is already playing. Not serialized.
