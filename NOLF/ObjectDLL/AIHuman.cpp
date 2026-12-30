@@ -2,6 +2,7 @@
 
 #include "Stdafx.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include "AIHuman.h"
 #include "iltserver.h"
 #include "ServerUtilities.h"
@@ -1192,7 +1193,14 @@ void CAIHuman::UpdateAnimation()
         const LTBOOL bCover = m_pHumanState &&
             (m_pHumanState->GetType() == CAIHumanState::eStateAttackFromCover ||
              m_pHumanState->GetType() == CAIHumanState::eStateCover);
-        pHitBox->UpdateCoverPoseBounds(bCover && !m_damage.IsDead());
+        // Scripted, locked and transition poses may also extend outside
+        // the physics box. Keep ordinary locomotion inexpensive on Pi.
+        static const bool legacy = getenv("LT_LEGACYPOSEBOUNDS") != NULL;
+        static const bool full = getenv("LT_FULLPOSEBOUNDS") != NULL;
+        const LTBOOL posed = bCover || (!legacy && (full ||
+            IsControlledByCinematicTrigger() ||
+            GetAnimationContext()->UsesNonLocomotionPose()));
+        pHitBox->UpdateCoverPoseBounds(posed && !m_damage.IsDead());
     }
 }
 

@@ -51,6 +51,7 @@ CCharacterHitBox::CCharacterHitBox() : GameBase(OT_NORMAL)
 	m_vOffset.Init();
 	m_bCanActivate = LTTRUE;
     m_bCoverPoseBounds = LTFALSE;
+    m_vPoseModelPos.Init();
     m_fNextHitBoxTrace = 0.0f;
 
     m_NodeRadiusList.Init(LTTRUE);
@@ -923,8 +924,6 @@ void CCharacterHitBox::Update()
 
     LTVector vPos, vMyPos;
     g_pLTServer->GetObjectPos(m_hModel, &vPos);
-	vPos += m_vOffset;
-
 	g_pLTServer->GetObjectPos(m_hObject, &vMyPos);
 
     // Repair an empty/invalid restored broad-phase box, not a deliberately
@@ -946,10 +945,24 @@ void CCharacterHitBox::Update()
         }
     }
 
-	if (!m_bCoverPoseBounds && (vPos - vMyPos).MagSqr() > 0.1)
-	{
-		g_pLTServer->SetObjectPos(m_hObject, &vPos);
-	}
+    if (m_bCoverPoseBounds)
+    {
+        // Preserve the calculated pose bounds if scripted movement shifts
+        // the model between animation updates.
+        const LTVector delta = vPos - m_vPoseModelPos;
+        if (delta.MagSqr() > 0.0001f)
+        {
+            LTVector moved = vMyPos + delta;
+            g_pLTServer->SetObjectPos(m_hObject, &moved);
+            m_vPoseModelPos = vPos;
+        }
+    }
+    else
+    {
+        vPos += m_vOffset;
+        if ((vPos - vMyPos).MagSqr() > 0.1)
+            g_pLTServer->SetObjectPos(m_hObject, &vPos);
+    }
 
     // Targeted debug output, at most once per second per matching actor.
     static const char* trace = getenv("LT_HITBOXTRACE");
@@ -988,7 +1001,7 @@ void CCharacterHitBox::Update()
 // The old hitbox was a fixed 1.2x physics AABB around the model origin.
 // In cover animations the posed bones can extend beyond it. Include the
 // existing authored hit spheres, without changing their radius or damage.
-// Called only for human AI, and sampling every node only while using cover.
+// Called for human AI in cover, scripted, locked or transition poses.
 void CCharacterHitBox::UpdateCoverPoseBounds(LTBOOL bCover)
 {
     if (!HasValidOwner()) return;
@@ -999,6 +1012,7 @@ void CCharacterHitBox::UpdateCoverPoseBounds(LTBOOL bCover)
 
     LTVector center, dims;
     g_pLTServer->GetObjectPos(m_hModel, &center);
+    m_vPoseModelPos = center;
     center += m_vOffset;
     g_pLTServer->GetObjectDims(m_hModel, &dims);
     dims *= 1.2f;
@@ -1029,7 +1043,7 @@ void CCharacterHitBox::UpdateCoverPoseBounds(LTBOOL bCover)
     }
 
     // The box is only the broad phase. Its original shape is restored as
-    // soon as the AI leaves cover, with no change to physical movement dims.
+    // soon as the pose no longer needs it, with no change to physical movement dims.
     const LTVector pos = (lo + hi) * 0.5f;
     LTVector half = (hi - lo) * 0.5f;
     LTVector currentPos, currentDims;

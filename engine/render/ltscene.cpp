@@ -18,6 +18,7 @@
 #include "ltabc.h"
 #include "ltdtx.h"
 #include "ltmodeldraw.h"
+#include "../shared/ltanimtimeline.h"
 
 // For LTWorldMirror() -- ONE decision about whether the scene is mirrored,
 // shared by the world renderer and the menu. See ltworldrender.h.
@@ -2610,7 +2611,7 @@ bool LTScene_GetAnimProgress(void* hObj, float* pElapsedMs, int* pLengthMs)
     if (!p) return false;
 
     if (pElapsedMs)
-        *pElapsedMs = (LTGetClock()->GetTime() - p->m_fAnimStart) * 1000.0f;
+        *pElapsedMs = (float)LTAnimTimeline::ClockMs(LTGetClock()->GetTime(), p->m_fAnimStart);
 
     if (pLengthMs)
     {
@@ -2633,7 +2634,7 @@ bool LTScene_IsAnimDone(void* hObj)
 
     float fMs = 0.0f; int nLen = -1;
     const bool bGot = LTScene_GetAnimProgress(hObj, &fMs, &nLen);
-    const bool bDone = bGot && !p->m_bLooping && nLen >= 0 && fMs >= (float)nLen;
+    const bool bDone = bGot && LTAnimTimeline::Done(fMs, nLen, p->m_bLooping);
 
     if (getenv("LT_KEYTRACE"))
     {
@@ -2706,49 +2707,15 @@ unsigned CLTScene::TakeModelKeys(LTModelKey* pOut, unsigned nMax)
 
         if (a.m_Keyframes.empty()) continue;
 
-        const float fLen = (float)a.m_Keyframes.back().m_nTime;
-        float fMs = (fNow - p->m_fAnimStart) * 1000.0f;
-        if (fMs < 0.0f) fMs = 0.0f;
-
-        float fFrom = p->m_fKeysUpToMs;          // -1 the first time round
-
-        if (p->m_bLooping && fLen > 0.0f)
-        {
-            // ⚠️ THE WRAP IS TWO RANGES, NOT ONE. A looping animation whose
-            // time has passed the end delivers the tail of the loop and then
-            // the head; collapsing that into one comparison silently drops
-            // every key in between, which for a footstep loop is most of them.
-            const float fWrapped = fmodf(fMs, fLen);
-            if (fWrapped < fFrom)
-            {
-                for (size_t k = 0; k < a.m_Keyframes.size() && n < nMax; ++k)
-                {
-                    const LTABCKeyframe& kf = a.m_Keyframes[k];
-                    if (kf.m_sCommand.empty()) continue;
-                    if ((float)kf.m_nTime <= fFrom) continue;
-                    pOut[n].m_hObj = (void*)p;
-                    pOut[n].m_pCommand = kf.m_sCommand.c_str();
-                    ++n;
-                }
-                fFrom = -1.0f;                   // now take the head of the loop
-            }
-            fMs = fWrapped;
-        }
-        else if (fLen > 0.0f && fMs > fLen)
-        {
-            fMs = fLen;                          // a one-shot holds its last frame
-        }
-
-        for (size_t k = 0; k < a.m_Keyframes.size() && n < nMax; ++k)
-        {
-            const LTABCKeyframe& kf = a.m_Keyframes[k];
-            if (kf.m_sCommand.empty()) continue;
-            const float t = (float)kf.m_nTime;
-            if (t <= fFrom || t > fMs) continue;
-            pOut[n].m_hObj = (void*)p;
-            pOut[n].m_pCommand = kf.m_sCommand.c_str();
-            ++n;
-        }
+        const double fMs = LTAnimTimeline::ClockMs(fNow, p->m_fAnimStart);
+        if (fMs < 0.0) continue;
+        LTAnimTimeline::CrossedKeys(a.m_Keyframes, p->m_fKeysUpToMs, fMs, p->m_bLooping,
+            [&](const LTABCKeyframe& kf) {
+                if (n >= nMax) return;
+                pOut[n].m_hObj = (void*)p;
+                pOut[n].m_pCommand = kf.m_sCommand.c_str();
+                ++n;
+            });
 
         p->m_fKeysUpToMs = fMs;
     }

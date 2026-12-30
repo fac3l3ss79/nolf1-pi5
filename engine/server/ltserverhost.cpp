@@ -10,6 +10,7 @@
 #include "lithtech.h"
 
 #include "ltserverhost.h"
+#include "ltanimtimeline.h"
 #include "ltserverobjects.h"
 #include "ltserverphysics.h"
 #include "ltserverbrush.h"
@@ -1310,6 +1311,20 @@ namespace
                 fflush(stdout);
             }
         }
+        static const bool cineTrace = getenv("LT_CINEANIMTRACE") != nullptr;
+        if (cineTrace && ClassIsA(p->m_pClass, "CCharacter") &&
+            !ClassIsA(p->m_pClass, "CPlayerObj"))
+        {
+            const float dx = to[0] - p->m_Pos[0], dy = to[1] - p->m_Pos[1], dz = to[2] - p->m_Pos[2];
+            if (dx*dx + dy*dy + dz*dz > 32.0f*32.0f &&
+                LTServerHost_GetLiveCameraTransform(nullptr, nullptr))
+            {
+                printf("[CINEMOVE] t=%.3f teleport '%s' anim=%d from=(%.1f %.1f %.1f) to=(%.1f %.1f %.1f)\n",
+                       g_fServerTime, p->m_sName.c_str(), p->m_nAnim,
+                       p->m_Pos[0], p->m_Pos[1], p->m_Pos[2], to[0], to[1], to[2]);
+                fflush(stdout);
+            }
+        }
         LTServerPhys_TeleportTo((void*)h, to);
         return LT_OK;
     }
@@ -1701,6 +1716,15 @@ namespace
     std::map<LTAnimTracker*, LTTrackerState> g_Trackers;
     std::map<SRec*, LTAnimTracker*>          g_MainTracker;
 
+    static float LTHost_MainAnimNow(const SRec* p)
+    {
+        return p->m_fAnimPausedAt >= 0.0f ? p->m_fAnimPausedAt : g_fServerTime;
+    }
+    static float LTHost_MainElapsed(const SRec* p)
+    {
+        return std::max(0.0f, LTHost_MainAnimNow(p) - p->m_fAnimStart);
+    }
+
     // ⚠️ THE BLEND-IN -- WHY EVERY CHARACTER REACTED A LITTLE TOO FAST.
     //
     // The shipped lithtech.exe never starts a new animation's clock at once.
@@ -1719,19 +1743,19 @@ namespace
     // reader sees "before the start" during the blend -- first keyframe held
     // (this renderer steps keyframes, it does not cross-fade), keys and DONE
     // withheld. LT_NOANIMBLEND=1 restores the instant start (says so).
-    static float LTHost_AnimStartAfterBlend(const SRec* p, int nPrev, int nNew)
+    static float LTHost_AnimStartAfterBlend(const SRec* p, int nPrev, int nNew, float now)
     {
         static const bool bOff = (getenv("LT_NOANIMBLEND") != 0);
         if (bOff)
         {
             static bool bSaid = false;
             if (!bSaid) { bSaid = true; printf("[ANIM] animation blend-in DISABLED (LT_NOANIMBLEND)\n"); fflush(stdout); }
-            return g_fServerTime;
+            return now;
         }
-        if (!p || nPrev < 0 || nNew < 0) return g_fServerTime;
-        if (!(p->m_Flags & FLAG_ANIMTRANSITION)) return g_fServerTime;
+        if (!p || nPrev < 0 || nNew < 0) return now;
+        if (!(p->m_Flags & FLAG_ANIMTRANSITION)) return now;
         const int nMs = LTScene_GetAnimInterpForFile(p->m_sFilename.c_str(), nNew);
-        return g_fServerTime + (nMs > 0 ? nMs / 1000.0f : 0.0f);
+        return now + (nMs > 0 ? nMs / 1000.0f : 0.0f);
     }
 
     // Seconds into the animation, never negative: during a blend-in it is
@@ -1778,17 +1802,367 @@ namespace
             LTServerHost_GetLiveCameraTransform(nullptr, nullptr);
     }
 
+    // Explicit overrides remain available; automatic mode is opt-in and
+    // uses only actual game messages, never visibility flags or guessed roots.
+    static const LTCinematicCue::Rule& LTHost_CinematicCueRule()
+    {
+        static const auto rule = []() {
+            const char* value = getenv("LT_CINECUE");
+            const auto r = LTCinematicCue::Rule::Parse(value);
+            if (value)
+                printf("[CINECUE] %s: %s\n", r.Valid() ? "enabled" : "invalid rule (disabled)", value);
+            return r;
+        }();
+        return rule;
+    }
+
+    static LTCinematicCue::AutoMode LTHost_CinematicAutoMode()
+    {
+        static const auto mode = []() {
+            const char* value = getenv("LT_CINECUE_AUTO");
+            const auto m = LTCinematicCue::ParseAuto(value);
+            if (value)
+                printf("[CINEAUTO] mode=%s\n", m == LTCinematicCue::AutoMode::Apply ? "apply" :
+                       m == LTCinematicCue::AutoMode::Observe ? "trace" : "off");
+            return m;
+        }();
+        return mode;
+    }
+
+    static bool LTHost_CueEnabled()
+    {
+        return LTHost_CinematicCueRule().Valid() ||
+            LTHost_CinematicAutoMode() != LTCinematicCue::AutoMode::Off;
+    }
+
+    // The camera at the start of this server tick, before either message
+    // pump or script update can switch it. A cast of unrelated actor moves
+    // with an unchanged camera is not an entrance candidate.
+    static std::uint64_t g_CueFrameSerial = 0;
+    static bool g_CueFrameActive = false;
+    static bool g_CueFrameCameraLive = false;
+    static bool g_CueFrameViewValid = false;
+    static LTCinematicCue::Vec3 g_CueFrameCamera{}, g_CueFrameForward{};
+    static bool LTHost_CueExtended()
+    {
+        static const char* value = getenv("LT_CINECUE_EXTENDED");
+        return value && !strcmp(value, "1");
+    }
+    static bool LTHost_CueFirstShot()
+    {
+        static const char* value = getenv("LT_CINECUE_AUTOSTART");
+        return LTHost_CinematicAutoMode() == LTCinematicCue::AutoMode::Observe ||
+            (value && !strcmp(value, "1"));
+    }
+    static void LTHost_BeginCueFrame()
+    {
+        if (LTHost_CinematicAutoMode() == LTCinematicCue::AutoMode::Off) return;
+        ++g_CueFrameSerial;
+        g_CueFrameActive = true;
+        float q[4]{};
+        g_CueFrameCameraLive = LTServerHost_GetLiveCameraTransform(g_CueFrameCamera.data(), q);
+        g_CueFrameForward = g_CueFrameCameraLive ? LTCinematicCue::Forward(q) : LTCinematicCue::Vec3{};
+        g_CueFrameViewValid = g_CueFrameCameraLive ||
+            (LTHost_CueFirstShot() && LTServerHost_GetClientViewPos(g_CueFrameCamera.data()));
+    }
+
+    static bool LTHost_ReleaseCinematicCue(SRec* p, const char* why)
+    {
+        if (!p || !g_Objects.IsLive(p) || !p->m_pGame || !p->m_CinematicCue.Active()) return false;
+        auto& pending = p->m_CinematicCue;
+        const double age = g_fServerTime - pending.queued;
+        const bool automatic = pending.automatic;
+        const bool observing = pending.observing;
+        // Automatic candidates only remove the blend when they actually
+        // succeed. A cancelled guess must leave the normal blend intact.
+        if (automatic && pending.SuppressFade() && !strcmp(why, "animation-start"))
+        {
+            p->m_nBlendAnim = -1;
+            p->m_pBlendSnapshot.reset();
+        }
+        std::string text = pending.Take(); // clear BEFORE re-entering game code
+        printf("[%s] t=%.3f %s '%s' (%s, %.3fs): %s\n",
+               automatic ? "CINEAUTO" : "CINECUE", g_fServerTime,
+               observing ? "would-release" : "release", p->m_sName.c_str(), why, age, text.c_str());
+        fflush(stdout);
+        if (observing) return false; // original trigger already ran, never replay it
+        // Named CCharacter TELEPORT doesn't use the sender; let the original
+        // handler resolve the point, rotation, floor and AI move state.
+        CLTMessage msg(kLTMsg_ToObject, 1000);
+        msg.PutDWord(reinterpret_cast<uintptr_t>(text.c_str()));
+        msg.ResetPos();
+        p->m_pGame->ObjectMessageFn(nullptr, 1000, (HMESSAGEREAD)&msg);
+        return true;
+    }
+
+    static const SRec* LTHost_CueTeleportPoint(const std::string& name)
+    {
+        std::vector<BaseClass*> matches;
+        g_Objects.FindByName(name.c_str(), matches);
+        const SRec* result = nullptr;
+        for (auto* object : matches)
+        {
+            const SRec* p = g_Objects.RecordOf(object);
+            if (!p || !g_Objects.IsLive(p)) continue;
+            // Do not guess which object the game's name resolver will choose.
+            if (result || !p->m_pClass || !ClassIsA(p->m_pClass, "TeleportPoint")) return nullptr;
+            result = p;
+        }
+        return result;
+    }
+
+    static bool LTHost_FlushCinematicCues(const char* force = nullptr, bool finalFrame = false)
+    {
+        if (!LTHost_CueEnabled()) return false;
+        LTCinematicCue::Vec3 view{}, forward{};
+        bool camera = false, sampled = false;
+        bool replayed = false;
+        for (unsigned i = 0; i < g_Objects.ObjectCount(); ++i)
+        {
+            SRec* p = g_Objects.RecordAt(i);
+            if (!p || !g_Objects.IsLive(p) || !p->m_CinematicCue.Active()) continue;
+            auto& pending = p->m_CinematicCue;
+            if (!force && !sampled)
+            {
+                float q[4]{};
+                camera = LTServerHost_GetLiveCameraTransform(view.data(), q);
+                if (camera) forward = LTCinematicCue::Forward(q);
+                sampled = true;
+            }
+            const char* why = force;
+            if (pending.automatic && !why)
+            {
+                // Commit the candidate only after all script updates/pumps
+                // for this frame have run and its new camera is known.
+                if (!pending.qualified)
+                {
+                    if (!finalFrame) continue;
+                    if (!camera || !pending.Confirm(view, forward))
+                        why = "not-entrance-cut";
+                    else
+                    {
+                        printf("[CINEAUTO] t=%.3f qualified '%s' point='%s' (%s, height=%.1f)\n",
+                               g_fServerTime, p->m_sName.c_str(), pending.point.c_str(),
+                               LTCinematicCue::KindName(pending.kind), pending.shot.height);
+                        fflush(stdout);
+                    }
+                }
+                if (!why && (!camera || !pending.StillSafe(view, forward)))
+                {
+                    // A temporary camera change inside an unfinished tick
+                    // is not final until the later script/message pump.
+                    if (!finalFrame) continue;
+                    why = "shot-ended";
+                }
+                if (!why && !pending.observing)
+                {
+                    const SRec* point = LTHost_CueTeleportPoint(pending.point);
+                    if (!point || LTCinematicCue::Distance(LTCinematicCue::Position(point->m_Pos),
+                                                            pending.shot.destination) > 1.0)
+                        why = "point-changed";
+                    else if (!(p->m_Flags & FLAG_VISIBLE) ||
+                        LTCinematicCue::Distance(LTCinematicCue::Position(p->m_Pos),
+                                                  pending.shot.origin) > pending.shot.height)
+                        why = "actor-state-changed";
+                }
+            }
+            if (!why && pending.selected)
+            {
+                const CLTABCModel* model = LTScene_ModelForFile(p->m_sFilename.c_str());
+                if (!model || p->m_nAnim < 0 || (size_t)p->m_nAnim >= model->GetAnims().size() ||
+                    !LTCinematicCue::Equal(model->GetAnims()[p->m_nAnim].m_sName, pending.expectedClip))
+                    why = "animation-replaced";
+                else if (pending.automatic)
+                    pending.start = p->m_fAnimStart; // rescheduled or paused clock
+            }
+            if (!why) why = pending.ReleaseReason(g_fServerTime, LTHost_MainAnimNow(p), camera);
+            if (why) replayed |= LTHost_ReleaseCinematicCue(p, why);
+        }
+        return replayed;
+    }
+
+    static bool LTHost_HandleCinematicCue(SRec* p, CLTMessage* msg)
+    {
+        if (!LTHost_CueEnabled() || !p->m_pClass || !g_Objects.IsLive(p) ||
+            !ClassIsA(p->m_pClass, "CCharacter") || ClassIsA(p->m_pClass, "CPlayerObj")) return false;
+        auto& pending = p->m_CinematicCue;
+        // Release an automatically delayed relocation before damage or an
+        // ambiguous trigger can depend on the character's position.
+        if (msg->GetId() != 1000 || msg->Size() != sizeof(uintptr_t))
+        {
+            if (msg->GetId() == 1000 || msg->GetId() == 1001)
+            {
+                pending.recent = {};
+                if (pending.Active() && pending.automatic)
+                    LTHost_ReleaseCinematicCue(p, "intervening-message");
+            }
+            return false;
+        }
+
+        const auto& rule = LTHost_CinematicCueRule();
+        const auto mode = LTHost_CinematicAutoMode();
+        if (!pending.Active() && !rule.Matches(p->m_sName) &&
+            mode == LTCinematicCue::AutoMode::Off) return false;
+        // Every trigger consumes the previous command, even when it fails
+        // validation. An unrelated trigger cannot bridge a cue pair.
+        auto recent = std::move(pending.recent);
+        pending.recent = {};
+        uintptr_t raw = 0;
+        memcpy(&raw, msg->Bytes(), sizeof(raw));
+        if (!raw) return false;
+        const std::string command(reinterpret_cast<const char*>(raw));
+        if (pending.Active())
+        {
+            const bool camera = LTServerHost_GetLiveCameraTransform(nullptr, nullptr);
+            const bool armed = (camera || (pending.automatic && !pending.qualified && g_CueFrameActive)) &&
+                (pending.automatic ? pending.ArmAuto(command) : pending.Arm(rule, command));
+            if (armed)
+            {
+                printf("[%s] t=%.3f arm '%s' clip='%s'\n",
+                       pending.automatic ? "CINEAUTO" : "CINECUE", g_fServerTime,
+                       p->m_sName.c_str(), pending.expectedClip.c_str());
+                fflush(stdout);
+                return false; // original animation command follows normally
+            }
+            LTHost_ReleaseCinematicCue(p, "intervening-trigger");
+            return false;
+        }
+
+        // Explicit rule wins for its named actor; prior working launch
+        // commands remain compatible and never depend on the heuristic.
+        if (rule.Matches(p->m_sName))
+        {
+            if (!rule.Teleport(command) || !LTServerHost_GetLiveCameraTransform(nullptr, nullptr))
+                return false;
+            pending.Defer(command, g_fServerTime);
+            printf("[CINECUE] t=%.3f defer '%s': %s\n", g_fServerTime,
+                   p->m_sName.c_str(), command.c_str());
+            fflush(stdout);
+            return true;
+        }
+
+        // Established cinematics by default; first-shot analysis is always
+        // observational unless explicitly enabled as a second experiment.
+        // No physics move, coordinates, or hidden actor. A later live camera
+        // must confirm the one-frame candidate before it may remain pending.
+        if (mode == LTCinematicCue::AutoMode::Off || !g_CueFrameActive || !g_CueFrameViewValid ||
+            p->m_nAnim < 0 ||
+            p->m_Type != OT_MODEL || !(p->m_Flags & FLAG_VISIBLE)) return false;
+        if (msg->m_pSender)
+        {
+            const SRec* from = g_Objects.RecordOf(static_cast<BaseClass*>(msg->m_pSender));
+            if (!from || !g_Objects.IsLive(from) || !from->m_pClass ||
+                !(ClassIsA(from->m_pClass, "KeyFramer") || ClassIsA(from->m_pClass, "CinematicTrigger")))
+                return false;
+        }
+        const bool extended = LTHost_CueExtended();
+        const auto sender = reinterpret_cast<std::uintptr_t>(msg->m_pSender);
+        const bool parked = p->m_bAnimLooping || (extended &&
+            LTCinematicCue::Parked(false,
+                LTScene_GetAnimLengthForFile(p->m_sFilename.c_str(), p->m_nAnim),
+                LTHost_MainElapsed(p)*1000.0));
+        const std::string pointName = LTCinematicCue::TeleportPoint(command);
+        if (pointName.empty())
+        {
+            if (extended && parked)
+                pending.recent.Remember(command, g_CueFrameSerial, sender);
+            return false; // ANIMATE and all other triggers remain immediate
+        }
+        bool animationFirst = extended && recent.Matches(g_CueFrameSerial, sender);
+        // Some handlers select their model animation synchronously. In that
+        // case we already checked the parked pose at ANIMATE receipt. Require
+        // the actual selected clip to still be current before accepting it.
+        if (animationFirst && recent.selected)
+        {
+            const CLTABCModel* model = LTScene_ModelForFile(p->m_sFilename.c_str());
+            animationFirst = model && (size_t)p->m_nAnim < model->GetAnims().size() &&
+                LTCinematicCue::Equal(model->GetAnims()[p->m_nAnim].m_sName, recent.clip);
+            if (animationFirst) recent.start = p->m_fAnimStart;
+        }
+        if (!parked && !(animationFirst && recent.selected)) return false;
+        const SRec* point = LTHost_CueTeleportPoint(pointName);
+        if (!point) return false;
+        const LTCinematicCue::Shot shot{LTCinematicCue::Position(p->m_Pos),
+            LTCinematicCue::Position(point->m_Pos), g_CueFrameCamera, 2.0*p->m_Dims[1],
+            g_CueFrameForward, g_CueFrameCameraLive, extended};
+        if (extended)
+        {
+            printf("[CINEAUTO] t=%.3f inspect '%s' point='%s' previousLive=%d loop=%d "
+                   "originDist=%.1f pointDist=%.1f originDepth=%.1f pointDepth=%.1f eligible=%d\n",
+                   g_fServerTime, p->m_sName.c_str(), pointName.c_str(), int(shot.previousLive),
+                   int(p->m_bAnimLooping), LTCinematicCue::Distance(shot.origin, shot.previousCamera),
+                   LTCinematicCue::Distance(shot.destination, shot.previousCamera),
+                   LTCinematicCue::Depth(shot.origin, shot.previousCamera, shot.previousForward),
+                   LTCinematicCue::Depth(shot.destination, shot.previousCamera, shot.previousForward),
+                   int(shot.MayDefer()));
+            fflush(stdout);
+        }
+        if (!shot.MayDefer()) return false;
+        pending.BeginAuto(command, pointName, g_fServerTime, shot, mode);
+        printf("[CINEAUTO] t=%.3f %s '%s' point='%s' distance=%.1f height=%.1f shot=%s\n",
+               g_fServerTime, pending.observing ? "observe" : "candidate", p->m_sName.c_str(),
+               pointName.c_str(), LTCinematicCue::Distance(shot.origin, shot.destination), shot.height,
+               g_CueFrameCameraLive ? "existing-camera" : "first-camera");
+        if (animationFirst && pending.ArmRecent(recent, g_CueFrameSerial, sender))
+        {
+            printf("[CINEAUTO] t=%.3f arm '%s' clip='%s' (animation-first)\n",
+                   g_fServerTime, p->m_sName.c_str(), pending.expectedClip.c_str());
+            if (pending.selected)
+                printf("[CINEAUTO] t=%.3f select '%s' clip='%s' start=%.3f (animation-first)\n",
+                       g_fServerTime, p->m_sName.c_str(), pending.expectedClip.c_str(), pending.start);
+        }
+        fflush(stdout);
+        return !pending.observing;
+    }
+
     static void LTHost_OpenCrossFade(SRec* p, int nPrev, float fPrevStart,
                                      float fNewStart, int nNew,
                                      const char* reason = "switch")
     {
+        const float now = LTHost_MainAnimNow(p);
         LTModelDraw::BlendFrom previous;
         const bool bInterrupted = LTHost_CrossFadeOf(p, nPrev, &previous);
         p->m_nBlendAnim = -1;
         p->m_pBlendSnapshot.reset();
+        auto& cue = p->m_CinematicCue;
+        // A real selection can occur before TELEPORT is received. Capture
+        // only selections for the still-current same-tick command.
+        if (g_CueFrameActive && cue.recent.Current(g_CueFrameSerial) && nNew != nPrev)
+        {
+            const CLTABCModel* model = LTScene_ModelForFile(p->m_sFilename.c_str());
+            if (model && nNew >= 0 && (size_t)nNew < model->GetAnims().size())
+                cue.recent.Select(model->GetAnims()[nNew].m_sName, fNewStart);
+            else
+                cue.recent = {};
+        }
+        if (cue.Active() && cue.armed && nNew >= 0 &&
+            (nNew != nPrev || cue.selected))
+        {
+            const CLTABCModel* model = LTScene_ModelForFile(p->m_sFilename.c_str());
+            if (model && (size_t)nNew < model->GetAnims().size() &&
+                LTCinematicCue::Equal(model->GetAnims()[nNew].m_sName, cue.expectedClip))
+            {
+                // For the proven explicit rule, preserve its no-blend policy.
+                // Auto candidates keep normal blending until actual release
+                // so a failed guess does not affect the rest of the scene.
+                if (cue.selected && nPrev == nNew)
+                {
+                    if (!cue.automatic) return;
+                }
+                else if (cue.Select(model->GetAnims()[nNew].m_sName, fNewStart))
+                {
+                    printf("[%s] t=%.3f select '%s' clip='%s' start=%.3f%s\n",
+                           cue.automatic ? "CINEAUTO" : "CINECUE", g_fServerTime,
+                           p->m_sName.c_str(), cue.expectedClip.c_str(), fNewStart,
+                           cue.automatic ? "" : " (no old-pose fade)");
+                    fflush(stdout);
+                    if (!cue.automatic) return;
+                }
+            }
+        }
         if (LTHost_CrossFadeOff() || nPrev < 0 || nNew < 0) return;
         const bool cine = LTHost_CinematicSmoothing(p);
-        const float authored = fNewStart - g_fServerTime;
+        const float authored = fNewStart - now;
         // Only a visual fallback: the incoming animation, model keys and
         // PLAYDONE retain their original clock. Authored fades stay intact.
         const float duration = authored > 0.0f ? authored : (cine ? 0.15f : 0.0f);
@@ -1798,17 +2172,18 @@ namespace
             (size_t)nNew >= pModel->GetAnims().size()) return;
         unsigned k0 = 0, k1 = 0;
         float f = 0.0f;
-        LTModelDraw::PoseKeys(*pModel, (unsigned)nPrev, LTHost_AnimElapsed(fPrevStart),
+        LTModelDraw::PoseKeys(*pModel, (unsigned)nPrev, std::max(0.0f, now - fPrevStart),
                               p->m_bAnimLooping, &k0, &k1, &f);
         p->m_nBlendAnim = nPrev;
         p->m_nBlendKey  = (f > 0.0f) ? k1 : k0;
         p->m_fBlendSec  = duration;
-        p->m_fBlendEnd  = authored > 0.0f ? fNewStart : g_fServerTime + duration;
+        p->m_fBlendEnd  = authored > 0.0f ? fNewStart : now + duration;
 
         static const bool bLegacy = getenv("LT_LEGACYANIMFADE") != nullptr;
         if (!bLegacy)
         {
-            const bool composed = cine || (bInterrupted && previous.m_pSnapshot &&
+            const bool composed = (ClassIsA(p->m_pClass, "CCharacter") &&
+                                   !ClassIsA(p->m_pClass, "CPlayerObj")) || (bInterrupted && previous.m_pSnapshot &&
                                            previous.m_pSnapshot->includesLayers);
             std::vector<LTModelDraw::Layer> layers;
             if (composed)
@@ -1829,7 +2204,54 @@ namespace
             if (LTModelDraw::CaptureTransitionPose(*pModel, (unsigned)nPrev, k0, k1, f,
                     bInterrupted ? &previous : nullptr, *snapshot,
                     layers.data(), (unsigned)layers.size(), composed))
+            {
                 p->m_pBlendSnapshot = snapshot;
+                static const bool adaptive = []() {
+                    const char* v = getenv("LT_CINEADAPTIVE");
+                    return v && strcmp(v, "1") == 0;
+                }();
+                static const bool measure = getenv("LT_CINEANIMTRACE") != nullptr;
+                // Cinematics only. Preserve the authored start above so keys,
+                // playback completion, AI and cameras keep their original clock.
+                if (cine && (adaptive || measure))
+                {
+                    LTModelPose before, after;
+                    LTModelDraw::TransitionMotion motion;
+                    float target[3] = {0, 0, 0};
+                    pModel->GetOriginOffset((unsigned)nNew, target);
+                    const auto* layerData = layers.empty() ? nullptr : layers.data();
+                    const unsigned layerCount = (unsigned)layers.size();
+                    if (LTModelDraw::BuildPoseSpan(*pModel, (unsigned)nPrev, k0, k1, f,
+                            before, nullptr, nullptr, layerData, layerCount,
+                            bInterrupted ? &previous : nullptr) &&
+                        LTModelDraw::BuildPoseSpan(*pModel, (unsigned)nNew, 0, 0, 0.0f,
+                            after, nullptr, nullptr, layerData, layerCount) &&
+                        LTModelDraw::MeasureTransitionMotion(before, after, snapshot->origin,
+                            target, LTOriginOffsetSign(), motion))
+                    {
+                        const auto& anims = pModel->GetAnims();
+                        const float height = 2.0f * std::max(anims[nPrev].m_Dims[1],
+                                                             anims[nNew].m_Dims[1]);
+                        const float suggested = LTModelDraw::AdaptiveCinematicFade(duration, height, motion);
+                        if (adaptive && suggested > duration)
+                        {
+                            p->m_fBlendSec = suggested;
+                            p->m_fBlendEnd = now + suggested;
+                        }
+                        if (measure)
+                        {
+                            printf("[CINEFADE] t=%.3f actor='%s' '%s' -> '%s' rootOffset=%.2f maxBone=%.2f node='%s' height=%.1f baseline=%.0fms visual=%.0fms suggested=%.0fms authoredDelay=%.0fms\n",
+                                   g_fServerTime, p->m_sName.c_str(),
+                                   anims[nPrev].m_sName.c_str(), anims[nNew].m_sName.c_str(),
+                                   motion.originDistance, motion.maxNodeDistance,
+                                   pModel->GetNodes()[motion.maxNode].m_sName.c_str(), height,
+                                   duration*1000.0f, p->m_fBlendSec*1000.0f,
+                                   suggested*1000.0f, std::max(authored, 0.0f)*1000.0f);
+                            fflush(stdout);
+                        }
+                    }
+                }
+            }
         }
         static const bool trace = getenv("LT_CINEANIMTRACE") != nullptr;
         if (trace && cine)
@@ -1837,7 +2259,7 @@ namespace
             const auto& anims = pModel->GetAnims();
             printf("[CINEANIM] t=%.3f actor='%s' model='%s' %s '%s'@%.3fs -> '%s' fade=%.0fms %s%s\n",
                    g_fServerTime, p->m_sName.c_str(), p->m_sFilename.c_str(), reason,
-                   anims[nPrev].m_sName.c_str(), LTHost_AnimElapsed(fPrevStart),
+                   anims[nPrev].m_sName.c_str(), std::max(0.0f, now - fPrevStart),
                    anims[nNew].m_sName.c_str(), duration * 1000.0f,
                    authored > 0.0f ? "authored" : "visual-only",
                    bInterrupted ? " interrupted" : "");
@@ -1849,23 +2271,24 @@ namespace
     {
         // The usual SetAnimation/Reset pair within one update must not
         // discard the newly opened fade. Nor rewind a pending authored blend.
-        if (p->m_fAnimStart >= g_fServerTime) return;
+        const float now = LTHost_MainAnimNow(p);
+        if (p->m_fAnimStart >= now) return;
         if (LTHost_CinematicSmoothing(p))
-            LTHost_OpenCrossFade(p, p->m_nAnim, p->m_fAnimStart, g_fServerTime,
+            LTHost_OpenCrossFade(p, p->m_nAnim, p->m_fAnimStart, now,
                                  p->m_nAnim, "restart");
         else
         {
             p->m_nBlendAnim = -1;
             p->m_pBlendSnapshot.reset();
         }
-        p->m_fAnimStart = g_fServerTime;
+        p->m_fAnimStart = now;
     }
 
     // The fade NOW, for a pose of animation nAnim: false when there is none.
     static bool LTHost_CrossFadeOf(const SRec* p, int nAnim, LTModelDraw::BlendFrom* pOut)
     {
         if (p->m_nBlendAnim < 0 || nAnim != p->m_nAnim || p->m_fBlendSec <= 0.0f) return false;
-        const float fLeft = p->m_fBlendEnd - g_fServerTime;
+        const float fLeft = p->m_fBlendEnd - LTHost_MainAnimNow(p);
         if (fLeft <= 0.0f) return false;
         float w = 1.0f - fLeft / p->m_fBlendSec;
         if (w >= 1.0f) return false;
@@ -1879,7 +2302,7 @@ namespace
 
     // Per tracker (the record itself for the main one): how far its model
     // keys have been delivered. See LTHost_ServerModelKeys.
-    struct LTKeyCursor { int m_nAnim; float m_fStart; float m_fUpToMs; };
+    struct LTKeyCursor { int m_nAnim = -1; float m_fStart = 0.0f; double m_fUpToMs = -1.0; };
     std::map<const void*, LTKeyCursor> g_KeyCursors;
 
     // Forgets every tracker. Called when the world's objects are destroyed --
@@ -1974,45 +2397,33 @@ namespace
             c.m_nAnim = nAnim; c.m_fStart = fStart; c.m_fUpToMs = -1.0f;
         }
 
-        const float fLen = (float)a.m_Keyframes.back().m_nTime;
-        float fMs = (g_fServerTime - fStart) * 1000.0f;
-        // Still blending in: the donor processes no keys until the blend is
-        // over, and then the key at 0 fires with the first real frame.
-        if (fMs < 0.0f) return;
-
-        std::vector<const char*> fire;
-        float fFrom = c.m_fUpToMs;
-        if (bLoop && fLen > 0.0f)
-        {
-            const float fWrapped = fmodf(fMs, fLen);
-            if (fWrapped < fFrom)
-            {
-                for (size_t k = 0; k < a.m_Keyframes.size(); ++k)
-                    if (!a.m_Keyframes[k].m_sCommand.empty() && (float)a.m_Keyframes[k].m_nTime > fFrom)
-                        fire.push_back(a.m_Keyframes[k].m_sCommand.c_str());
-                fFrom = -1.0f;
-            }
-            fMs = fWrapped;
-        }
-        else if (fLen > 0.0f && fMs > fLen)
-        {
-            fMs = fLen;
-        }
-        for (size_t k = 0; k < a.m_Keyframes.size(); ++k)
-        {
-            const float t = (float)a.m_Keyframes[k].m_nTime;
-            if (!a.m_Keyframes[k].m_sCommand.empty() && t > fFrom && t <= fMs)
-                fire.push_back(a.m_Keyframes[k].m_sCommand.c_str());
-        }
+        const double fMs = LTAnimTimeline::ClockMs(g_fServerTime, fStart);
+        if (fMs < 0.0) return; // still blending: key zero waits for the authored start
+        std::vector<std::string> fire;
+        LTAnimTimeline::CrossedKeys(a.m_Keyframes, c.m_fUpToMs, fMs, bLoop,
+            [&](const LTABCKeyframe& k) { fire.push_back(k.m_sCommand); });
         c.m_fUpToMs = fMs;
+
+        // A key can change the animation, seek, or remove its own tracker.
+        // Never dispatch commands collected for the superseded playback.
+        auto stillCurrent = [&]() {
+            if (p->m_bDead || !p->m_pGame) return false;
+            if (pId == static_cast<const void*>(p))
+                return p->m_nAnim == nAnim && p->m_fAnimStart == fStart &&
+                       p->m_fAnimPausedAt < 0.0f;
+            auto it = g_Trackers.find((LTAnimTracker*)pId);
+            return it != g_Trackers.end() && it->second.m_pRec == p &&
+                   it->second.m_nAnim == nAnim && it->second.m_fStart == fStart &&
+                   it->second.m_bPlaying;
+        };
 
         for (size_t i = 0; i < fire.size(); ++i)
         {
             // The game may remove the object from inside the handler.
-            if (p->m_bDead || !p->m_pGame) return;
+            if (!stillCurrent()) return;
 
             char szBuf[512];
-            strncpy(szBuf, fire[i], sizeof(szBuf) - 1);
+            strncpy(szBuf, fire[i].c_str(), sizeof(szBuf) - 1);
             szBuf[sizeof(szBuf) - 1] = 0;
             ConParse parse;
             parse.Init(szBuf);
@@ -2023,7 +2434,7 @@ namespace
                 {
                     printf("[SKEY] t=%.3f %s '%s' anim %d: %s\n", g_fServerTime,
                            p->m_pClass ? p->m_pClass->m_ClassName : "?", p->m_sName.c_str(),
-                           nAnim, fire[i]);
+                           nAnim, fire[i].c_str());
                     fflush(stdout);
                 }
                 ArgList args;
@@ -2044,25 +2455,26 @@ namespace
     // start, reset the cursor to -1 and fired every key from the first frame:
     // an AI restored mid-fire would shoot again. Same arithmetic as
     // SendKeysFor.
-    void LTHost_KeysDeliveredToNow(SRec* p, const void* pId, int nAnim, float fStart, bool bLoop)
+    void LTHost_KeysDeliveredToNow(SRec* p, const void* pId, int nAnim,
+                                   float fStart, double ms)
     {
         if (!p || nAnim < 0) return;
         LTKeyCursor& c = g_KeyCursors[pId];
-        c.m_nAnim = nAnim; c.m_fStart = fStart; c.m_fUpToMs = -1.0f;
-        const CLTABCModel* pModel = LTScene_ModelForFile(p->m_sFilename.c_str());
-        if (!pModel || (size_t)nAnim >= pModel->GetAnims().size()) return;
-        const LTABCAnim& a = pModel->GetAnims()[(size_t)nAnim];
-        if (a.m_Keyframes.empty()) return;
-        const float fLen = (float)a.m_Keyframes.back().m_nTime;
-        float fMs = (g_fServerTime - fStart) * 1000.0f;
-        if (fMs < 0.0f) return;                         // still blending in
-        if (bLoop && fLen > 0.0f)            fMs = fmodf(fMs, fLen);
-        else if (fLen > 0.0f && fMs > fLen)  fMs = fLen;
-        c.m_fUpToMs = fMs;
+        c.m_nAnim = nAnim; c.m_fStart = fStart;
+        c.m_fUpToMs = ms < 0.0 ? -1.0 : ms;
     }
     void LTHost_KeysDeliveredToNow(SRec* p)
     {
-        if (p) LTHost_KeysDeliveredToNow(p, (const void*)p, p->m_nAnim, p->m_fAnimStart, p->m_bAnimLooping);
+        if (p) LTHost_KeysDeliveredToNow(p, (const void*)p, p->m_nAnim,
+            p->m_fAnimStart, LTAnimTimeline::ClockMs(LTHost_MainAnimNow(p), p->m_fAnimStart));
+    }
+
+    // Shift the cursor's clock origin on resume without replaying keys.
+    static void LTHost_ResumeKeyClock(const void* id, int anim, float oldStart, float newStart)
+    {
+        auto i = g_KeyCursors.find(id);
+        if (i != g_KeyCursors.end() && i->second.m_nAnim == anim &&
+            i->second.m_fStart == oldStart) i->second.m_fStart = newStart;
     }
 
     void LTHost_ServerModelKeys()
@@ -2081,13 +2493,25 @@ namespace
             SRec* p = g_Objects.RecordAt(i);
             if (!p || p->m_bDead || !p->m_pGame || p->m_Type != OT_MODEL) continue;
             if (!(p->m_Flags & FLAG_MODELKEYS)) continue;
-            // Asleep (HANDOVER 5cp): its tracker does not run, so no keys.
-            if (p->m_nInactive) continue;
+            // Inactive objects do not receive model commands; the existing
+            // absolute visual clock may still advance. Discard these skipped
+            // intervals rather than replaying dormant sounds/actions on wake.
+            if (p->m_nInactive)
+            {
+                LTHost_KeysDeliveredToNow(p);
+                for (const auto& it : g_Trackers)
+                    if (!it.second.m_bMain && it.second.m_pRec == p && it.second.m_bPlaying)
+                        LTHost_KeysDeliveredToNow(p, it.first, it.second.m_nAnim,
+                            it.second.m_fStart, LTAnimTimeline::ClockMs(g_fServerTime, it.second.m_fStart));
+                continue;
+            }
             const CLTABCModel* pModel = LTScene_ModelForFile(p->m_sFilename.c_str());
             if (!pModel) continue;
 
             // The main tracker reads through to the record (see g_MainTracker).
-            SendKeysFor(p, p, p->m_nAnim, p->m_fAnimStart, p->m_bAnimLooping, pModel);
+            if (p->m_fAnimPausedAt < 0.0f)
+                SendKeysFor(p, p, p->m_nAnim, p->m_fAnimStart, p->m_bAnimLooping, pModel);
+            if (p->m_bDead || !p->m_pGame) continue;
 
             // Secondary trackers, in AddTracker order. Collected first: a key
             // handler may add or remove trackers.
@@ -2125,6 +2549,12 @@ namespace
         static int   Anim(const LTTrackerState* t)  { return t->m_bMain ? t->m_pRec->m_nAnim : t->m_nAnim; }
         static float Start(const LTTrackerState* t) { return t->m_bMain ? t->m_pRec->m_fAnimStart : t->m_fStart; }
         static bool  Loop(const LTTrackerState* t)  { return t->m_bMain ? t->m_pRec->m_bAnimLooping : t->m_bLooping; }
+        static double ElapsedMs(const LTTrackerState* t)
+        {
+            if (t->m_bMain) return LTAnimTimeline::ClockMs(LTHost_MainAnimNow(t->m_pRec), Start(t));
+            return t->m_bPlaying ? LTAnimTimeline::ClockMs(g_fServerTime, Start(t))
+                                 : double(t->m_fFrozen) * 1000.0;
+        }
 
         static int LengthMs(const LTTrackerState* t)
         {
@@ -2169,6 +2599,7 @@ namespace
             if (!p || !pTracker) return LT_ERROR;
             static unsigned s_nSeq = 0;
             LTTrackerState st = { p, false, -1, false, true, g_fServerTime, -1, ++s_nSeq, 0.0f };
+            g_KeyCursors.erase(pTracker);
             g_Trackers[pTracker] = st;
             return LT_OK;
         }
@@ -2178,6 +2609,7 @@ namespace
             LTIMPL("ILTModel::RemoveTracker");
             LTTrackerState* t = State(pTracker);
             if (!t || t->m_bMain) return LT_ERROR;   // the main one is not removable
+            g_KeyCursors.erase(pTracker);
             g_Trackers.erase(pTracker);
             return LT_OK;
         }
@@ -2205,13 +2637,31 @@ namespace
             // calls SetCurAnim when it WANTS a fresh play, and waits on
             // MS_PLAYDONE for it -- so not restarting would leave a state
             // machine waiting on an animation that finished long ago.
-            const float fStart = LTHost_AnimStartAfterBlend(t->m_pRec, Anim(t), n);
+            const float now = t->m_bMain ? LTHost_MainAnimNow(t->m_pRec) : g_fServerTime;
+            const float fStart = LTHost_AnimStartAfterBlend(t->m_pRec, Anim(t), n, now);
             if (t->m_bMain)
             {
                 LTHost_OpenCrossFade(t->m_pRec, t->m_pRec->m_nAnim, t->m_pRec->m_fAnimStart, fStart, n);
                 t->m_pRec->m_nAnim = n; t->m_pRec->m_fAnimStart = fStart;
             }
-            else            { t->m_nAnim = n; t->m_fStart = fStart; }
+            else
+            {
+                SRec* p = t->m_pRec;
+                // An overlay can switch independently of the main clip.
+                // Blend the displayed composed pose, without delaying the
+                // main timeline or replacing an in-progress authored fade.
+                if (n >= 0 && t->m_nAnim >= 0 && n != t->m_nAnim &&
+                    t->m_nWeightSet >= 0 && p->m_nAnim >= 0 &&
+                    LTHost_CinematicSmoothing(p))
+                {
+                    LTModelDraw::BlendFrom active;
+                    if (!LTHost_CrossFadeOf(p, p->m_nAnim, &active))
+                        LTHost_OpenCrossFade(p, p->m_nAnim, p->m_fAnimStart,
+                            LTHost_MainAnimNow(p), p->m_nAnim, "layer-switch");
+                }
+                t->m_nAnim = n; t->m_fStart = fStart;
+                if (!t->m_bPlaying) t->m_fFrozen = now - fStart;
+            }
             return LT_OK;
         }
 
@@ -2223,6 +2673,14 @@ namespace
             // trk_Reset rewinds the animation but leaves a running blend-in
             // running (it does not touch the interpolation counter).
             if (t->m_bMain) LTHost_ResetMainAnim(t->m_pRec);
+            else if (!t->m_bPlaying)
+            {
+                if (t->m_fFrozen >= 0.0f)
+                {
+                    t->m_fFrozen = 0.0f;
+                    g_KeyCursors.erase(pTracker);
+                }
+            }
             else if (t->m_fStart <= g_fServerTime) t->m_fStart = g_fServerTime;
             return LT_OK;
         }
@@ -2250,7 +2708,7 @@ namespace
             LTIMPL("ILTModel::GetPlaying");
             LTTrackerState* t = State(pTracker);
             if (!t) return LT_ERROR;
-            return t->m_bPlaying ? LT_YES : LT_NO;
+            return (t->m_bMain ? t->m_pRec->m_fAnimPausedAt < 0.0f : t->m_bPlaying) ? LT_YES : LT_NO;
         }
 
         LTRESULT SetPlaying(LTAnimTracker* pTracker, LTBOOL bPlaying) override
@@ -2258,13 +2716,31 @@ namespace
             LTIMPL("ILTModel::SetPlaying");
             LTTrackerState* t = State(pTracker);
             if (!t) return LT_ERROR;
-            // A paused secondary tracker holds its frame (it is still
-            // blended); the time is frozen here and resumed from there.
             const bool bNow = (bPlaying != 0);
-            if (!t->m_bMain && bNow != t->m_bPlaying)
+            if (t->m_bMain)
+            {
+                SRec* p = t->m_pRec;
+                if (!bNow && p->m_fAnimPausedAt < 0.0f)
+                    p->m_fAnimPausedAt = g_fServerTime;
+                else if (bNow && p->m_fAnimPausedAt >= 0.0f)
+                {
+                    const float delta = g_fServerTime - p->m_fAnimPausedAt;
+                    const float oldStart = p->m_fAnimStart;
+                    p->m_fAnimStart += delta;
+                    p->m_fBlendEnd += delta;
+                    p->m_fAnimPausedAt = -1.0f;
+                    LTHost_ResumeKeyClock(p, p->m_nAnim, oldStart, p->m_fAnimStart);
+                }
+            }
+            else if (bNow != t->m_bPlaying)
             {
                 if (!bNow) t->m_fFrozen = g_fServerTime - t->m_fStart;
-                else       t->m_fStart  = g_fServerTime - t->m_fFrozen;
+                else
+                {
+                    const float oldStart = t->m_fStart;
+                    t->m_fStart = g_fServerTime - t->m_fFrozen;
+                    LTHost_ResumeKeyClock(pTracker, t->m_nAnim, oldStart, t->m_fStart);
+                }
             }
             t->m_bPlaying = bNow;
             return LT_OK;
@@ -2283,7 +2759,7 @@ namespace
             if (Anim(t) < 0 || Loop(t)) return LT_OK;
             const int nLen = LengthMs(t);
             if (nLen < 0) return LT_OK;
-            if ((g_fServerTime - Start(t)) * 1000.0f >= (float)nLen) flags |= MS_PLAYDONE;
+            if (LTAnimTimeline::Done(ElapsedMs(t), nLen, Loop(t))) flags |= MS_PLAYDONE;
             return LT_OK;
         }
 
@@ -2305,10 +2781,9 @@ namespace
             curTime = 0;
             LTTrackerState* t = State(pTracker);
             if (!t) return LT_ERROR;
-            float ms = (g_fServerTime - Start(t)) * 1000.0f;
+            const double ms = ElapsedMs(t);
             const int nLen = LengthMs(t);
-            if (nLen > 0) ms = Loop(t) ? fmodf(ms, (float)nLen) : (ms > nLen ? (float)nLen : ms);
-            curTime = (uint32)(ms < 0 ? 0 : ms);
+            curTime = (uint32)(nLen < 0 ? std::max(0.0, ms) : LTAnimTimeline::SampleMs(ms, nLen, Loop(t)));
             return LT_OK;
         }
 
@@ -2317,9 +2792,10 @@ namespace
             LTIMPL("ILTModel::SetCurAnimTime");
             LTTrackerState* t = State(pTracker);
             if (!t) return LT_ERROR;
-            const float fStart = g_fServerTime - curTime / 1000.0f;
+            const float now = t->m_bMain ? LTHost_MainAnimNow(t->m_pRec) : g_fServerTime;
+            const float fStart = now - curTime / 1000.0f;
             if (t->m_bMain) { t->m_pRec->m_fAnimStart = fStart; t->m_pRec->m_nBlendAnim = -1; t->m_pRec->m_pBlendSnapshot.reset(); }
-            else            t->m_fStart = fStart;
+            else            { t->m_fStart = fStart; if (!t->m_bPlaying) t->m_fFrozen = curTime / 1000.0f; }
             // ⚠️ Moving the time skips the keys in between, as the donor's
             // trk_SetCurTime does (see LTHost_KeysDeliveredToNow). Body::Load
             // calls this on a restored body. LT_OLDANIMTIMEKEYS=1 = the old
@@ -2330,7 +2806,7 @@ namespace
                 return b; }();
             if (!s_bOldKeys)
                 LTHost_KeysDeliveredToNow(t->m_pRec, t->m_bMain ? (const void*)t->m_pRec : (const void*)pTracker,
-                                          Anim(t), Start(t), Loop(t));
+                                          Anim(t), Start(t), ElapsedMs(t));
             return LT_OK;
         }
 
@@ -3181,6 +3657,10 @@ namespace
             return LT_ERROR;
         }
 
+        // A pending experiment is transient; deliver its original command
+        // before serialization so the save format does not lose a relocation.
+        LTHost_FlushCinematicCues("save");
+
         // A header nobody but RestoreObjects reads: magic, version, count.
         // The count is written LAST, once it is known.
         fwrite("NLF1SAVE", 1, 8, pF);
@@ -3368,7 +3848,7 @@ namespace
             {
                 const int nAnim = pRec->m_nAnim;
                 const unsigned char bLoop = pRec->m_bAnimLooping ? 1 : 0;
-                const float fElapsed = g_fServerTime - pRec->m_fAnimStart;
+                const float fElapsed = LTHost_MainAnimNow(pRec) - pRec->m_fAnimStart;
                 fwrite(&nAnim, sizeof(nAnim), 1, pF);
                 fwrite(&bLoop, 1, 1, pF);
                 fwrite(&fElapsed, sizeof(fElapsed), 1, pF);
@@ -3815,6 +4295,12 @@ namespace
             return LT_ERROR;
         }
 
+        // Do not carry transient cue state across a successful restore.
+        g_CueFrameActive = g_CueFrameCameraLive = g_CueFrameViewValid = false;
+        if (LTHost_CueEnabled())
+            for (unsigned i = 0; i < g_Objects.ObjectCount(); ++i)
+                if (SRec* p = g_Objects.RecordAt(i)) p->m_CinematicCue = {};
+
         unsigned int nRestored = 0, nCreated = 0, nFailed = 0, nSFXResent = 0;
 
         // ⚠️ THE CLOCK FIRST, before anything is created: an object's Load
@@ -4079,6 +4565,7 @@ namespace
                 pTarget->m_nAnim        = r.nAnim;
                 pTarget->m_bAnimLooping = (r.nAnimLoop != 0);
                 pTarget->m_fAnimStart   = g_fServerTime - r.fAnimElapsed;
+                pTarget->m_fAnimPausedAt = -1.0f;
                 pTarget->m_nBlendAnim   = -1;
                 pTarget->m_pBlendSnapshot.reset();
                 LTHost_KeysDeliveredToNow(pTarget);
@@ -5167,7 +5654,7 @@ namespace
             // each call would freeze every character on its first frame.
             if (n != p->m_nAnim)
             {
-                const float fStart = LTHost_AnimStartAfterBlend(p, p->m_nAnim, n);
+                const float fStart = LTHost_AnimStartAfterBlend(p, p->m_nAnim, n, LTHost_MainAnimNow(p));
                 LTHost_OpenCrossFade(p, p->m_nAnim, p->m_fAnimStart, fStart, n);
                 p->m_fAnimStart = fStart;
             }
@@ -5223,7 +5710,7 @@ namespace
             if (!p || p->m_nAnim < 0 || p->m_bAnimLooping) return 0;
             const int nLen = LTScene_GetAnimLengthForFile(p->m_sFilename.c_str(), p->m_nAnim);
             if (nLen < 0) return 0;
-            return ((g_fServerTime - p->m_fAnimStart) * 1000.0f >= (float)nLen) ? (uint32)MS_PLAYDONE : 0u;
+            return LTAnimTimeline::Done(LTAnimTimeline::ClockMs(LTHost_MainAnimNow(p), p->m_fAnimStart), nLen, p->m_bAnimLooping) ? (uint32)MS_PLAYDONE : 0u;
         }
 
         LTRESULT ResetModelAnimation(HOBJECT hObj) override
@@ -5825,6 +6312,7 @@ namespace
                     }
                 }
 
+                if (LTHost_HandleCinematicCue(pTo, pMsg)) return true;
                 pTo->m_pGame->ObjectMessageFn(hSender, pMsg->GetId(),
                                               (HMESSAGEREAD)pMsg);
                 return true;
@@ -6222,13 +6710,13 @@ namespace
             // Between two keys, the renderer's rule (5ek).
             unsigned kf = 0, kf1 = 0;
             float fFrac = 0.0f;
-            LTModelDraw::PoseKeys(*pModel, (unsigned)nAnim, LTHost_AnimElapsed(P->m_fAnimStart),
+            LTModelDraw::PoseKeys(*pModel, (unsigned)nAnim, LTHost_MainElapsed(P),
                                   P->m_bAnimLooping, &kf, &kf1, &fFrac);
             SockTramp tr; tr.fn = 0; tr.hObj = 0; tr.user = 0;
             if (void* hClient = LTReplicate_Find((void*)P))
             {
                 LTSceneNodeFn fn = 0; void* u = 0;
-                if (LTScene_GetNodeControl(hClient, &fn, &u) && fn)
+                if (!getenv("LT_NONODECONTROL") && LTScene_GetNodeControl(hClient, &fn, &u) && fn)
                 { tr.fn = (LTDynNodeFn)fn; tr.hObj = hClient; tr.user = u; }
             }
             // The SAME layered pose the renderer draws -- a blink moves no
@@ -6266,12 +6754,11 @@ namespace
         const bool bFade = LTHost_CrossFadeOf(P, nAnim, &from);
         LTModelDraw::BlendOriginOffset(model, nAnim >= 0 ? (unsigned)nAnim : 0u,
                                        bFade ? &from : nullptr, ofs);
-        if (bMirror) ofs[0] = -ofs[0];
-        LT3D::FromQuatPos(P->m_Rot, P->m_Pos, W);
-        // The donor ADDS it (HANDOVER 5bt) -- the renderer's rule, shared.
-        const float sg = LTOriginOffsetSign();
-        for (int r = 0; r < 3; ++r)
-            W[r*4+3] += sg * (W[r*4+0]*ofs[0] + W[r*4+1]*ofs[1] + W[r*4+2]*ofs[2]);
+        float scale[3], rigid[16];
+        for (int k = 0; k < 3; ++k)
+            scale[k] = LTHost_NoServerScale() ? 1.0f : P->m_Scale[k];
+        LTModelDraw::BuildObjectFrames(P->m_Pos, P->m_Rot, scale, ofs, bMirror,
+                                       LTOriginOffsetSign(), rigid, W);
     }
 
     // ⚠️ A SOCKET-LESS ATTACHMENT, the donor's rule (smoveabstract.cpp
@@ -6511,7 +6998,7 @@ namespace
                     const bool cine = LTServerHost_GetLiveCameraTransform(camera, nullptr);
                     printf("[CINEPOS/S] t=%.3f actor='%s' anim=%d elapsed=%.3f loop=%d visible=%d pos=(%.3f %.3f %.3f) rot=(%.4f %.4f %.4f %.4f) cine=%d camera=(%.3f %.3f %.3f)\n",
                            g_fServerTime, p->m_sName.c_str(), p->m_nAnim,
-                           LTHost_AnimElapsed(p->m_fAnimStart), (int)p->m_bAnimLooping,
+                           LTHost_MainElapsed(p), (int)p->m_bAnimLooping,
                            (int)((p->m_Flags & FLAG_VISIBLE) != 0),
                            p->m_Pos[0], p->m_Pos[1], p->m_Pos[2],
                            p->m_Rot[0], p->m_Rot[1], p->m_Rot[2], p->m_Rot[3],
@@ -6658,7 +7145,15 @@ namespace
             }
             for (int k = 0; k < 4; ++k) out.m_Quat[k] = p->m_Rot[k];
             out.m_nAnim      = LTHost_DrawAnim(p);
-            out.m_fAnimTime  = LTHost_AnimElapsed(p->m_fAnimStart);
+            out.m_fAnimTime  = LTHost_MainElapsed(p);
+            static const char* poseTrace = getenv("LT_CINEPOSETRACE");
+            if (poseTrace && *poseTrace && !bPortal &&
+                LTServerHost_GetLiveCameraTransform(nullptr, nullptr) &&
+                strcasestr(p->m_sName.c_str(), poseTrace))
+            {
+                out.m_sPoseTraceActor = p->m_sName;
+                out.m_fPoseTraceTime = g_fServerTime;
+            }
             out.m_bLooping   = p->m_bAnimLooping;
             {
                 LTModelDraw::BlendFrom from;
@@ -6893,6 +7388,7 @@ namespace
     {
         if (!g_pShell || !pszWorldFileName || !*pszWorldFileName) return LT_ERROR;
 
+        g_CueFrameActive = g_CueFrameCameraLive = g_CueFrameViewValid = false;
         printf("[SERVER] LoadWorld(\"%s\", flags 0x%x)\n", pszWorldFileName, flags);
         fflush(stdout);
 
@@ -7561,6 +8057,7 @@ void LTServerHost_Update(float fElapsed)
     //   5. DELIVER AGAIN, which drains everything 3 and 4 produced. A trigger
     //      that opens a door that fires another trigger completes inside this
     //      one call -- the queue is drained until empty, not once.
+    LTHost_BeginCueFrame();
     g_nMsgIn = LTMessage_PumpServer();
 
     // Continue receiving load, summary and unpause requests while paused;
@@ -7568,6 +8065,9 @@ void LTServerHost_Update(float fElapsed)
     // above may have entered a new world and cleared SS_PAUSED.
     if (g_nServerFlags & SS_PAUSED)
     {
+        if (LTHost_CinematicAutoMode() != LTCinematicCue::AutoMode::Off)
+            LTHost_FlushCinematicCues(nullptr, true);
+        g_CueFrameActive = g_CueFrameCameraLive = g_CueFrameViewValid = false;
         g_nLastUpdated = 0;
         g_Objects.SweepDead();
         LTHost_ForgetFreedAttachments();
@@ -7757,9 +8257,13 @@ void LTServerHost_Update(float fElapsed)
 
     // Model keys before MID_UPDATE, as the donor's FullObjectUpdate orders
     // them: a FIRE key crossed this frame is acted on in this frame's update.
+    // Release selected cues before model keys on their first playing frame,
+    // and again after updates if a zero-delay animation was selected there.
+    LTHost_FlushCinematicCues();
     LTHost_ServerModelKeys();
 
     g_nLastUpdated = g_Objects.UpdateObjects(g_fServerTime, g_fServerFrameTime);
+    LTHost_FlushCinematicCues();
 
     // Socket-less attachments follow their parents first, so the brushes
     // below are placed where the attached panes and gates now are.
@@ -7839,15 +8343,30 @@ void LTServerHost_Update(float fElapsed)
 
     g_nMsgIn += LTMessage_PumpServer();
 
+    // Same-frame confirmation after the camera and script messages settle.
+    // Re-place free attachments only if an actual relocation was delivered.
+    // Explicit cues use the same end-of-frame safety flush as automatic ones.
+    if (LTHost_CinematicAutoMode() != LTCinematicCue::AutoMode::Off &&
+        LTHost_FlushCinematicCues(nullptr, true))
+        LTHost_UpdateFreeAttachments();
+    g_CueFrameActive = g_CueFrameCameraLive = g_CueFrameViewValid = false;
+
     // ⚠️ WHAT THE PLAYER CAN SEE STAYS AWAKE; what ran out of time unseen
     // falls asleep (HANDOVER 5cp). Where the shipped engine does it: after
     // the objects, while building the client's update. MID_(DE)ACTIVATING
     // go straight to the objects, so this sits before the sweep.
     // The player's OWN view outside the level holds its last leaf (5ex) --
     // only mpclip gets the player there, and the fall after switching it off.
-    g_Objects.ActivationPass(g_bClientViewPosSet ? g_ClientViewPos : 0,
+    // Camera transforms and live flags may have changed after the Camera
+    // object's own MID_UPDATE, including during the final trigger pump.
+    // Use the committed view for activation instead of waking actors one
+    // tick after a cut; the actual camera path and scripts are unchanged.
+    static const bool oldCameraActivation = getenv("LT_LEGACYCINEACTIVATION") != nullptr;
+    float liveView[3];
+    const bool cineView = !oldCameraActivation && LTServerHost_GetLiveCameraTransform(liveView, nullptr);
+    g_Objects.ActivationPass(cineView ? liveView : (g_bClientViewPosSet ? g_ClientViewPos : nullptr),
                              (g_ClientInfoFlags & CIF_AUTOACTIVATEOBJECTS) != 0,
-                             g_fServerFrameTime, g_bClientViewPosSet && g_bClientViewIsPlayer);
+                             g_fServerFrameTime, !cineView && g_bClientViewPosSet && g_bClientViewIsPlayer);
 
     // ⚠️ LAST, AND AFTER THE PUMP. A destructor can send messages, and a
     // message can name an object; sweeping before the pump would deliver to
@@ -8371,18 +8890,16 @@ int LTServerHost_GetWeaponFlash(void* hServer, float* pPos3, float* pQuat4)
         // Apply the weapon's own animation-origin offset and scale, in the
         // same coordinate convention as its rendered model.
         float W[16], R[16], ofs[3] = {0, 0, 0};
-        model->GetOriginOffset(child->m_nAnim >= 0 ? (unsigned)child->m_nAnim : 0u, ofs);
-        if (bMirror) ofs[0] = -ofs[0];
-        LT3D::FromQuatPos(rot, pos, W);
-        const float sg = LTOriginOffsetSign();
-        for (int c = 0; c < 3; ++c)
-        {
-            const float scale = (!LTHost_NoServerScale() && child->m_Scale[c] > 0.0f)
-                              ? child->m_Scale[c] : 1.0f;
-            for (int r = 0; r < 3; ++r) W[r*4+c] *= scale;
-        }
-        for (int r = 0; r < 3; ++r)
-            W[r*4+3] += sg * (W[r*4]*ofs[0] + W[r*4+1]*ofs[1] + W[r*4+2]*ofs[2]);
+        LTModelDraw::BlendFrom from;
+        const int anim = LTHost_DrawAnim(child);
+        const bool fading = LTHost_CrossFadeOf(child, anim, &from);
+        LTModelDraw::BlendOriginOffset(*model, anim >= 0 ? (unsigned)anim : 0u,
+                                       fading ? &from : nullptr, ofs);
+        float scale[3], rigid[16];
+        for (int k = 0; k < 3; ++k)
+            scale[k] = LTHost_NoServerScale() ? 1.0f : child->m_Scale[k];
+        LTModelDraw::BuildObjectFrames(pos, rot, scale, ofs, bMirror,
+                                       LTOriginOffsetSign(), rigid, W);
         LT3D::Multiply(W, socket, R);
         pPos3[0] = R[3]; pPos3[1] = R[7]; pPos3[2] = R[11];
         QuatFromRot(R, pQuat4);

@@ -1618,7 +1618,7 @@ bool CLTServerObjects::WorldAnim(size_t i, int* pnAnim, float* pfStart, bool* pb
     if (i >= m_WorldMade.size() || !m_WorldMade[i]) return false;
     const Record* p = m_ByWorldIndex[i];
     if (!p || p->m_bDead) return false;
-    *pnAnim = p->m_nAnim; *pfStart = p->m_fAnimStart; *pbLoop = p->m_bAnimLooping;
+    *pnAnim = p->m_nAnim; *pfStart = p->m_fAnimStart + (p->m_fAnimPausedAt >= 0.0f ? LTServerHost_Time() - p->m_fAnimPausedAt : 0.0f); *pbLoop = p->m_bAnimLooping;
     return true;
 }
 

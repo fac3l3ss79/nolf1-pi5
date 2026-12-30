@@ -214,6 +214,7 @@ class CAnimationContext
 		void Lock();
 		void Unlock();
 		LTBOOL IsLocked() { return m_bLocked; }
+		LTBOOL UsesNonLocomotionPose() const { return m_eState != eStateNormal; }
 
 		void ClearProps() { m_Props.Clear(); }
 		void SetProp(const CAnimationProp& Prop) { m_Props.Set(Prop); }

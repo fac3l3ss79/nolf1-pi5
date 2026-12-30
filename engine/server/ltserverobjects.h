@@ -36,6 +36,7 @@
 #include <unordered_set>
 #include <unordered_map>
 #include <memory>
+#include "ltcinematiccue.h"
 
 namespace LTModelDraw { struct TransitionPose; }
 
@@ -136,6 +137,7 @@ public:
         BaseClass*      m_pGame;        // the game's object
         ClassDef*       m_pClass;
         std::string     m_sName;
+        LTCinematicCue::Pending m_CinematicCue; // transient opt-in cue; never serialized
         float           m_Pos[3];
         float           m_Rot[4];       // quaternion
         float           m_Dims[3];
@@ -242,6 +244,7 @@ public:
         // When m_nAnim last CHANGED, in server seconds. The pose is chosen by
         // elapsed time, so without this every character would sit on frame 0.
         float           m_fAnimStart;
+        float           m_fAnimPausedAt = -1.0f; // main tracker clock; runtime only
 
         // The visual cross-fade into m_nAnim. Authored fades end at the
         // animation start; a cinematic visual-only fallback can continue

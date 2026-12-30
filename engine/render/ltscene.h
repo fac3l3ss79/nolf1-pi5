@@ -220,7 +220,7 @@ struct LTSceneObject
     // milliseconds; -1 means "none yet", so a key at time 0 still fires.
     // Reset whenever the animation changes or restarts, or a weapon would fire
     // once and never again.
-    float                       m_fKeysUpToMs;
+    double                      m_fKeysUpToMs; // unwrapped playback cursor
 
     // ⚠️ DRAWN BY THE GAME CAMERA (RenderCamera's client-model list), as
     // opposed to the menu's RenderObjects. The two draw a model differently --

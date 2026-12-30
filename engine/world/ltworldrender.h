@@ -334,6 +334,9 @@ struct LTDynamicModel
     }
 
     std::string sModel;         // .abc
+    // Optional diagnostic association between a rendered pose and its actor.
+    std::string m_sPoseTraceActor;
+    float m_fPoseTraceTime = 0.0f;
     std::string sSkins;         // ';'-joined, the same form a world object uses
     float       m_Pos[3];
     float       m_Quat[4];      // x y z w -- identical convention to the world
@@ -391,6 +394,10 @@ struct LTDynamicModel
 
     // World-space characters and their held weapons can use baked local fill.
     bool        m_bCharacterLight = false;
+
+    // Set only by CLTVisCulledObjects when the legacy sphere rejected an
+    // animated model. PrepareDynamic can then rescue it using the draw pose.
+    bool        m_bCheckAnimatedBounds = false;
 
     // ⚠️ THE GAME'S MODEL HOOK (5fm) is asked about this object every time it
     // is drawn: the CLIENT handle it reads the user flags of (a server
@@ -992,6 +999,10 @@ private:
         unsigned int                m_nAnimPoseK0 = 0, m_nAnimPoseK1 = 0;
         float                       m_fAnimPoseFrac = -1.0f;
 
+        // Cached bone-local geometry envelopes, not a stale actor pose.
+        LTModelDraw::AnimatedVisibilityBounds m_AnimatedBounds;
+        int                         m_nAnimatedBounds = -1; // -1 unbuilt, 0 unknown, 1 valid
+
         // ⚠️ THE MODEL'S MESH ON THE GPU (HANDOVER 5cd), uploaded on first
         // draw by the Metal pass and freed with this record: 0 not yet, ~0u
         // could not be built (that model keeps the CPU path). One corner
@@ -1527,8 +1538,9 @@ private:
 // ⚠️ THE OBJECTS THE CAMERA'S LEAF CAN SEE (HANDOVER 5ea). Both renderers
 // hand their passes this instead of the game's list while the view culls, so
 // no draw loop -- there are a dozen -- can forget the test. A model is a
-// sphere of its bounds (CLTWorldScene::ModelRadius), a particle system the
-// box of its particles; the view weapon (REALLYCLOSE) is never culled.
+// legacy sphere first; a rejected animated model gets a second, pose-aware
+// test in PrepareDynamic. A particle system uses its particle bounds; the
+// view weapon (REALLYCLOSE) is never culled.
 class CLTVisCulledObjects : public ILTWorldDynamicObjects
 {
 public:

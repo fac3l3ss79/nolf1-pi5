@@ -25,6 +25,8 @@ Gameplay and cinematic screenshots captured on Raspberry Pi 5 during development
 - Improved model lighting, translucency, scripted brush colour/indicator lights, environmental reflections and additive flares.
 - More reliable mouse capture, movement unlock, interaction feedback and paginated intelligence messages.
 - Improved dialogue skipping, attachment visibility/transforms, and character animation cross-fades.
+- Monotonic, capped frame timing; continuous skeletal sampling and animation-key playback; pose-aware animated visibility bounds and moving hitbox alignment.
+- Optional bidirectional cinematic-cue synchronisation for scripted actor entrances, without visibility holds or changes to widescreen projection.
 - Removed the port's temporary cinematic actor-hiding mechanism; cutscene visibility follows the game's normal object flags and scripted movement.
 - More robust character hitbox ownership and restoration, death reactions and mission-failure recovery.
 - Security-camera line-of-sight and detection timing repairs, preserving authored difficulty settings.
@@ -105,6 +107,10 @@ switches.
   [spatial audio](README-rpi5-stage8.md),
   [engine transforms](README-rpi5-stage9-engine.md), and
   [graphical launcher](README-rpi5-stage10-launcher.md).
+- `LT_CINECUE_AUTO=1 LT_CINECUE_EXTENDED=1 LT_CINECUE_AUTOSTART=1` enables the tested automatic cinematic cue configuration. It aligns qualifying scripted animation starts and named teleports in either order. The cue policy remains opt-in pending further mission-wide validation.
+  `LT_CINECUE_AUTO=trace` observes candidates without changing their timing.
+- `LT_LEGACYANIMBOUNDS=1` selects legacy animated-model culling for comparison, and `LT_LEGACYCLOCKCATCHUP=1` restores the previous clock behaviour for diagnostics.
+- `LT_LEGACYPOSEBOUNDS=1` restricts pose-dependent hitbox expansion to cover as before.
 - `LT_LEGACYANIMFADE=1` restores the old single-key animation fade for
   comparison when investigating cinematic transitions.
 - `LT_SURFACEPAN_SCALE=0` disables BSP panning for comparison.

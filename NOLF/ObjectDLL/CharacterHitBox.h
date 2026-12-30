@@ -95,6 +95,7 @@ class CCharacterHitBox : public GameBase
 
 		LTBOOL m_bCanActivate;
         LTBOOL m_bCoverPoseBounds; // derived; not part of save data
+        LTVector m_vPoseModelPos; // model origin at last pose-bound update
         float m_fNextHitBoxTrace; // diagnostic only, never serialized
 
 		void CreateNodeRadiusModels();

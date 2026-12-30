@@ -171,6 +171,23 @@ namespace LTModelDraw
                                bool includeLayers = false);
     void BlendOriginOffset(const CLTABCModel& model, unsigned int nAnim,
                            const BlendFrom* pFrom, float* out3);
+    void BuildObjectFrames(const float* pos, const float* quat, const float* scale,
+                           const float* origin, bool mirror, float originSign,
+                           float* world, float* place);
+    // Compare the displayed endpoints, including the authored origin binding.
+    // The result is model-space distance, not accumulated locomotion.
+    struct TransitionMotion
+    {
+        float originDistance = 0.0f;
+        float maxNodeDistance = 0.0f;
+        unsigned int maxNode = 0;
+    };
+    bool MeasureTransitionMotion(const LTModelPose& before, const LTModelPose& after,
+                                 const float* oldOrigin, const float* newOrigin,
+                                 float originSign, TransitionMotion& result);
+    float AdaptiveCinematicFade(float baseSeconds, float actorHeight,
+                                const TransitionMotion& motion);
+
     bool    BuildPoseSpan(const CLTABCModel& model, unsigned int nAnim,
                           unsigned int nKey0, unsigned int nKey1, float fFrac,
                           LTModelPose& out, NodeHook pHook, void* pHookUser,
@@ -240,6 +257,27 @@ namespace LTModelDraw
     // `internalRadius`, because a viewer that frames the model wrongly looks
     // exactly like a renderer that transforms it wrongly.
     bool    GetBounds(const CLTABCModel& model, float* pMin3, float* pMax3);
+
+    // Conservative LOD-0 skinning envelope. The expensive mesh/weight scan
+    // is done once per cached model, then each posed bone box is transformed
+    // by the very matrices used for drawing. Invalid weights or transforms
+    // mean "unknown", never "invisible".
+    struct VisibilityBox
+    {
+        float min[3] = {};
+        float max[3] = {};
+        bool valid = false;
+    };
+    struct AnimatedVisibilityBounds
+    {
+        std::vector<VisibilityBox> bones;
+        VisibilityBox unweighted;
+    };
+    bool BuildAnimatedVisibilityBounds(const CLTABCModel& model,
+                                       AnimatedVisibilityBounds& out);
+    bool PosedVisibilityBounds(const AnimatedVisibilityBounds& local,
+                              const LTModelPose& pose, const float* placement,
+                              bool mirrorX, VisibilityBox& out);
 
     // Draws one LOD of every piece.
     //

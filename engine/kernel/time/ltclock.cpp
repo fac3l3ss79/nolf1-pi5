@@ -14,18 +14,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/time.h>
+#include <chrono>
+#include "../../shared/ltframeclock.h"
 
 static double WallSeconds()
 {
-    struct timeval tv;
-    gettimeofday(&tv, 0);
-    return (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+    using Clock = std::chrono::steady_clock;
+    return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
 }
 
 CLTClock::CLTClock()
     : m_bInited(false), m_bRealTime(false), m_Step(1.0f / 60.0f)
-    , m_Time(0.0f), m_FrameTime(0.0f), m_nFrames(0), m_StartWall(0.0)
+    , m_Time(0.0f), m_FrameTime(0.0f), m_nFrames(0), m_StartWall(0.0), m_LastWall(0.0), m_bLegacyCatchup(false)
 {
 }
 
@@ -51,10 +51,13 @@ void CLTClock::Init()
     // `getenv() != 0` alone would read the string "0" as yes.
     const char* pReal = getenv("LT_REALTIME");
     m_bRealTime = pReal && pReal[0] && strcmp(pReal, "0") != 0;
-    m_StartWall = WallSeconds();
+    m_StartWall = m_LastWall = WallSeconds();
+    const char* legacy = getenv("LT_LEGACYCLOCKCATCHUP");
+    m_bLegacyCatchup = legacy && legacy[0] && strcmp(legacy, "0") != 0;
 
     if (m_bRealTime)
-        fprintf(stderr, "[LTCLOCK] ⚠️  REAL TIME -- this run is NOT reproducible\n");
+        fprintf(stderr, "[LTCLOCK] real time (%s; cinematic-clock-r2)\n",
+                m_bLegacyCatchup ? "legacy catch-up" : "monotonic capped delta");
     else
     {
         // ⚠️ THE SECOND CLOCK. GetTickCount is a separate wall clock that
@@ -81,28 +84,38 @@ void CLTClock::Tick()
 
     if (m_bRealTime)
     {
-        float now = (float)(WallSeconds() - m_StartWall);
-        m_FrameTime = now - m_Time;
-        if (m_FrameTime < 0.0f) m_FrameTime = 0.0f;
-
-        // ⚠️ THE LONG FRAME IS CAPPED, and the cap is not tuning.
-        //
-        // Loading a level, or the first frame after a window opens, takes
-        // seconds. Handing that to the game as one frame's worth of time moves
-        // the player several rooms in a single step, and a sweep that long
-        // passes straight through walls. Cap it and let simulated time fall
-        // behind the wall clock instead -- slow is recoverable, through a
-        // wall is not.
-        //
-        // ⚠️ AND TIME IS THEN ADVANCED BY THE CAPPED AMOUNT, not to `now`.
-        // Setting m_Time = now while reporting a smaller frame time would
-        // make GetTime and the sum of GetFrameTime disagree, and the game
-        // uses both -- CBaseScaleFX phases on absolute time while movement
-        // integrates the delta.
-        const float fMaxFrame = 0.1f;               // 10 fps floor
-        if (m_FrameTime > fMaxFrame) m_FrameTime = fMaxFrame;
+        const double wall = WallSeconds();
+        const double raw = LTFrameClock::WallDelta(wall, m_LastWall);
+        // Consume each wall interval exactly once, including a stall.
+        // The previous clock compared wall elapsed against SIMULATED time:
+        // after a load it kept repaying discarded seconds in 100 ms bursts
+        // even at normal rendering speed. Advancing animation, scripted
+        // movement and physics on those inflated deltas makes timing jump.
+        const double requested = m_bLegacyCatchup
+            ? (wall - m_StartWall) - m_Time : raw;
+        m_FrameTime = LTFrameClock::Clamp(requested);
         m_Time += m_FrameTime;
-        (void)now;
+
+        static const bool trace = getenv("LT_CLOCKTRACE") != nullptr ||
+                                  getenv("LT_CINEANIMTRACE") != nullptr;
+        if (trace)
+        {
+            static double reportAt = wall + 1.0;
+            static unsigned frames = 0, capped = 0;
+            static double totalRaw = 0, totalSim = 0, peak = 0;
+            ++frames;
+            if (requested > LTFrameClock::MaxFrame) ++capped;
+            totalRaw += raw; totalSim += m_FrameTime;
+            if (raw > peak) peak = raw;
+            if (wall >= reportAt)
+            {
+                fprintf(stderr, "[CINECLOCK] game=%.3f frame=%u samples=%u wall=%.3fs sim=%.3fs peak=%.0fms capped=%u\n",
+                        m_Time, m_nFrames, frames, totalRaw, totalSim, peak*1000.0, capped);
+                frames = capped = 0;
+                totalRaw = totalSim = peak = 0;
+                reportAt = wall + 1.0;
+            }
+        }
     }
     else
     {

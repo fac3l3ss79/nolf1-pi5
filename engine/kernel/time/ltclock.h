@@ -64,6 +64,8 @@ private:
     float       m_FrameTime;
     unsigned    m_nFrames;
     double      m_StartWall;
+    double      m_LastWall;
+    bool        m_bLegacyCatchup;
 };
 
 CLTClock* LTGetClock();

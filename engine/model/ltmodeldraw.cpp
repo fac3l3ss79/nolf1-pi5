@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "ltabc.h"
+#include "../shared/ltanimtimeline.h"
 
 #include <algorithm>
 #include <cmath>
@@ -185,13 +186,28 @@ bool BuildPose(const CLTABCModel& model, unsigned int nAnim,
 
 namespace
 {
-    // The donor's quat_Slerp (ltquatbase.cpp), shortest arc, linear when the
-    // two are nearly equal.
+    // A unit quaternion is required by the matrix and additive-layer
+    // paths. Normalize endpoints too (the loader may contain rounded keys).
+    void NormalizeQuaternion(float* q)
+    {
+        const double len = std::sqrt(double(q[0])*q[0] + double(q[1])*q[1] +
+                                     double(q[2])*q[2] + double(q[3])*q[3]);
+        if (!(len > 1e-8) || !std::isfinite(len))
+        {
+            q[0] = q[1] = q[2] = 0.0f; q[3] = 1.0f;
+            return;
+        }
+        for (int k = 0; k < 4; ++k) q[k] = float(q[k] / len);
+    }
+
     void QuatSlerp(float* out, const float* a, const float* b, float t)
     {
-        float c = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3];
-        float bb[4] = { b[0], b[1], b[2], b[3] };
+        float aa[4], bb[4];
+        std::memcpy(aa, a, sizeof(aa)); std::memcpy(bb, b, sizeof(bb));
+        NormalizeQuaternion(aa); NormalizeQuaternion(bb);
+        float c = aa[0]*bb[0] + aa[1]*bb[1] + aa[2]*bb[2] + aa[3]*bb[3];
         if (c < 0.0f) { c = -c; for (int k = 0; k < 4; ++k) bb[k] = -bb[k]; }
+        c = std::min(1.0f, std::max(0.0f, c));
         float s0, s1;
         if ((1.0f - c) > 0.0001f)
         {
@@ -200,7 +216,8 @@ namespace
             s1 = sinf(t * om) * inv;
         }
         else { s0 = 1.0f - t; s1 = t; }
-        for (int k = 0; k < 4; ++k) out[k] = s0 * a[k] + s1 * bb[k];
+        for (int k = 0; k < 4; ++k) out[k] = s0 * aa[k] + s1 * bb[k];
+        NormalizeQuaternion(out);
     }
 
     // The donor's quat_Mul: matrix(a*b) == matrix(a) * matrix(b).
@@ -228,6 +245,7 @@ namespace
         if (k0 >= keys.size()) return false;
         for (int k = 0; k < 3; ++k) out.pos[k] = keys[k0].m_Pos[k];
         for (int k = 0; k < 4; ++k) out.quat[k] = keys[k0].m_Quat[k];
+        NormalizeQuaternion(out.quat);
         if (f > 0.0f && k1 != k0 && k1 < keys.size())
         {
             float q[4];
@@ -307,6 +325,7 @@ namespace
             const LTABCTransform& now0 = la.m_Transforms[n][L.m_nKeyframe];
             float nowQ[4] = { now0.m_Quat[0], now0.m_Quat[1], now0.m_Quat[2], now0.m_Quat[3] };
             float nowP[3] = { now0.m_Pos[0], now0.m_Pos[1], now0.m_Pos[2] };
+            NormalizeQuaternion(nowQ);
             if (bBetween)
             {
                 const LTABCTransform& now1 = la.m_Transforms[n][L.m_nKey1];
@@ -319,10 +338,12 @@ namespace
             {
                 // ADDITIVE -- relative to the layer's own frame 0.
                 const LTABCTransform& base = la.m_Transforms[n][0];
-                const float inv0[4] = { -base.m_Quat[0], -base.m_Quat[1], -base.m_Quat[2], base.m_Quat[3] };
+                float inv0[4] = { -base.m_Quat[0], -base.m_Quat[1], -base.m_Quat[2], base.m_Quat[3] };
+                NormalizeQuaternion(inv0);
                 float d[4], q[4];
                 QuatMul(d, inv0, nowQ);
                 QuatMul(q, quat, d);
+                NormalizeQuaternion(q);
                 for (int k = 0; k < 4; ++k) quat[k] = q[k];
                 for (int k = 0; k < 3; ++k) pos[k] += nowP[k] - base.m_Pos[k];
             }
@@ -390,10 +411,87 @@ void BlendOriginOffset(const CLTABCModel& model, unsigned int nAnim,
 {
     for (int k = 0; k < 3; ++k) out3[k] = 0.0f;
     model.GetOriginOffset(nAnim, out3);
-    if (!from || !from->m_pSnapshot || from->m_fWeight >= 1.0f) return;
+    if (!from || from->m_fWeight >= 1.0f) return;
+    if (from->m_nAnim >= model.GetAnims().size()) return;
+    float old[3] = {0, 0, 0};
+    if (from->m_pSnapshot)
+        std::memcpy(old, from->m_pSnapshot->origin, sizeof(old));
+    else
+        model.GetOriginOffset(from->m_nAnim, old);
     const float w = std::max(0.0f, from->m_fWeight);
     for (int k = 0; k < 3; ++k)
-        out3[k] = from->m_pSnapshot->origin[k] + (out3[k] - from->m_pSnapshot->origin[k]) * w;
+        out3[k] = old[k] + (out3[k] - old[k]) * w;
+}
+
+// Keep rendered placement, sockets, and hit-test nodes in precisely the
+// same coordinate frame. The unscaled matrix retains only rotation and
+// the same (scaled) origin translation for lighting/normals.
+void BuildObjectFrames(const float* pos, const float* quat, const float* scale,
+                       const float* origin, bool mirror, float originSign,
+                       float* world, float* place)
+{
+    float q[4]; std::memcpy(q, quat, sizeof(q));
+    NormalizeQuaternion(q);
+    LT3D::FromQuatPos(q, pos, world);
+    std::memcpy(place, world, 16 * sizeof(float));
+    const float ofs[3] = { mirror ? -origin[0] : origin[0], origin[1], origin[2] };
+    for (int c = 0; c < 3; ++c)
+    {
+        const float sc = scale[c] > 0.0f && std::isfinite(scale[c]) ? scale[c] : 1.0f;
+        for (int r = 0; r < 3; ++r) place[r*4+c] *= sc;
+    }
+    for (int r = 0; r < 3; ++r)
+    {
+        const float d = originSign * (place[r*4]*ofs[0] + place[r*4+1]*ofs[1] + place[r*4+2]*ofs[2]);
+        place[r*4+3] += d;
+        world[r*4+3] += d;
+    }
+}
+
+bool MeasureTransitionMotion(const LTModelPose& before, const LTModelPose& after,
+                             const float* oldOrigin, const float* newOrigin,
+                             float originSign, TransitionMotion& result)
+{
+    result = TransitionMotion{};
+    if (!before.Count() || before.Count() != after.Count() ||
+        !std::isfinite(originSign)) return false;
+    float delta[3];
+    for (int k = 0; k < 3; ++k)
+        delta[k] = originSign * (newOrigin[k] - oldOrigin[k]);
+    result.originDistance = std::hypot(delta[0], delta[1], delta[2]);
+    if (!std::isfinite(result.originDistance)) return false;
+    for (unsigned int n = 0; n < before.Count(); ++n)
+    {
+        const float* a = before.Get(n);
+        const float* b = after.Get(n);
+        const float distance = std::hypot(b[3]-a[3]+delta[0],
+                                          b[7]-a[7]+delta[1],
+                                          b[11]-a[11]+delta[2]);
+        if (!std::isfinite(distance)) return false;
+        if (distance > result.maxNodeDistance)
+        {
+            result.maxNodeDistance = distance;
+            result.maxNode = n;
+        }
+    }
+    return true;
+}
+
+float AdaptiveCinematicFade(float baseSeconds, float actorHeight,
+                            const TransitionMotion& motion)
+{
+    if (!std::isfinite(baseSeconds) || baseSeconds <= 0.0f ||
+        !std::isfinite(actorHeight) || actorHeight <= 0.0f ||
+        !std::isfinite(motion.maxNodeDistance) ||
+        !std::isfinite(motion.originDistance)) return baseSeconds;
+    // Keep the authored delay and never shorten its visual fade. Only the
+    // visual blend may continue into playback. Bound this experimental
+    // correction so an entrance/reposition or sharp gesture cannot create
+    // an unreasonably long fade. Small motions retain the existing timing.
+    const float relative = std::max(motion.originDistance,
+                                    motion.maxNodeDistance) / actorHeight;
+    if (relative < 0.20f) return baseSeconds;
+    return std::max(baseSeconds, std::min(0.45f, relative / 1.25f));
 }
 
 bool CaptureTransitionPose(const CLTABCModel& model, unsigned int nAnim,
@@ -674,6 +772,142 @@ bool GetBounds(const CLTABCModel& model, float* pMin, float* pMax)
     return bAny;
 }
 
+namespace
+{
+    bool GrowVisibilityBox(VisibilityBox& box, const float* point)
+    {
+        for (int k = 0; k < 3; ++k)
+            if (!std::isfinite(point[k])) return false;
+        for (int k = 0; k < 3; ++k)
+        {
+            box.min[k] = box.valid ? std::min(box.min[k], point[k]) : point[k];
+            box.max[k] = box.valid ? std::max(box.max[k], point[k]) : point[k];
+        }
+        box.valid = true;
+        return true;
+    }
+
+    bool FiniteAffine(const float* matrix)
+    {
+        for (int k = 0; k < 16; ++k)
+            if (!std::isfinite(matrix[k])) return false;
+        return matrix[12] == 0.0f && matrix[13] == 0.0f &&
+               matrix[14] == 0.0f && matrix[15] == 1.0f;
+    }
+
+    // Transform an AABB with an affine matrix by enclosing all eight
+    // corners. This handles scales, reflections and arbitrary bone rotations.
+    bool GrowTransformedBox(VisibilityBox& out, const VisibilityBox& box,
+                            const float* matrix)
+    {
+        if (!box.valid) return true;
+        for (int c = 0; c < 8; ++c)
+        {
+            float point[3], transformed[4];
+            for (int k = 0; k < 3; ++k)
+                point[k] = (c & (1 << k)) ? box.max[k] : box.min[k];
+            LT3D::TransformPoint(matrix, point, transformed);
+            if (!GrowVisibilityBox(out, transformed)) return false;
+        }
+        return true;
+    }
+}
+
+bool BuildAnimatedVisibilityBounds(const CLTABCModel& model,
+                                   AnimatedVisibilityBounds& out)
+{
+    out = {};
+    // The convex-envelope proof requires normalized nonnegative weights.
+    // The legacy, unnormalized skinning comparison must fail open.
+    if (NoBiasNorm()) return false;
+    AnimatedVisibilityBounds bounds;
+    bounds.bones.resize(model.GetNodes().size());
+    bool any = false;
+    for (const LTABCPiece& piece : model.GetPieces())
+    {
+        if (piece.m_Lods.empty()) continue;
+        for (const LTABCVertex& v : piece.m_Lods[0].m_Verts)
+        {
+            any = true;
+            if (v.m_Weights.empty())
+            {
+                if (!GrowVisibilityBox(bounds.unweighted, v.m_Pos)) return false;
+                continue;
+            }
+
+            // SkinPosition (and the GPU shader) use preweighted offsets:
+            // v = sum(bias * (R * (offset/bias) + t)) / sum(bias).
+            // A normalized positive weighted sum lies in the convex hull of
+            // these transformed points, hence inside their enclosing AABB.
+            float sum = 0.0f;
+            for (const LTABCWeight& w : v.m_Weights)
+            {
+                if (w.m_nNode >= bounds.bones.size() ||
+                    !std::isfinite(w.m_fBias) || w.m_fBias < 0.0f)
+                    return false;
+                if (w.m_fBias == 0.0f)
+                {
+                    if (w.m_Offset[0] != 0.0f || w.m_Offset[1] != 0.0f ||
+                        w.m_Offset[2] != 0.0f) return false;
+                    continue;
+                }
+                float point[3];
+                for (int k = 0; k < 3; ++k)
+                    point[k] = w.m_Offset[k] / w.m_fBias;
+                if (!GrowVisibilityBox(bounds.bones[w.m_nNode], point))
+                    return false;
+                sum += w.m_fBias;
+            }
+            if (!std::isfinite(sum) || sum <= 1e-6f) return false;
+        }
+    }
+    if (!any) return false;
+    out = std::move(bounds);
+    return true;
+}
+
+bool PosedVisibilityBounds(const AnimatedVisibilityBounds& local,
+                          const LTModelPose& pose, const float* placement,
+                          bool mirrorX, VisibilityBox& out)
+{
+    out = {};
+    if (!placement || !FiniteAffine(placement) ||
+        pose.m_Node.size() != local.bones.size() * 16)
+        return false;
+    float world[16];
+    std::memcpy(world, placement, sizeof(world));
+    // Draw mirrors the skinned position before applying model placement.
+    if (mirrorX)
+        for (int r = 0; r < 4; ++r) world[r*4] = -world[r*4];
+
+    VisibilityBox bounds;
+    if (!GrowTransformedBox(bounds, local.unweighted, world)) return false;
+    for (size_t n = 0; n < local.bones.size(); ++n)
+    {
+        if (!local.bones[n].valid) continue;
+        float boneWorld[16];
+        const float* bone = pose.Get((unsigned int)n);
+        if (!FiniteAffine(bone)) return false;
+        LT3D::Multiply(world, bone, boneWorld);
+        if (!GrowTransformedBox(bounds, local.bones[n], boneWorld)) return false;
+    }
+    if (!bounds.valid) return false;
+    // Cover rounding differences between CPU/GPU skinning and BSP planes.
+    for (int k = 0; k < 3; ++k)
+    {
+        const float pad = 2.0f + 1e-5f *
+            std::max(std::fabs(bounds.min[k]), std::fabs(bounds.max[k]));
+        bounds.min[k] -= pad;
+        bounds.max[k] += pad;
+        if (!std::isfinite(bounds.min[k]) || !std::isfinite(bounds.max[k]) ||
+            !std::isfinite(bounds.min[k] + bounds.max[k]) ||
+            !std::isfinite(bounds.max[k] - bounds.min[k]))
+            return false;
+    }
+    out = bounds;
+    return true;
+}
+
 bool SocketTransform(const CLTABCModel& model, const LTModelPose& pose,
                      const char* pSocketName, bool bMirror, float* pOut16)
 {
@@ -705,9 +939,7 @@ unsigned int KeyframeAt(const CLTABCModel& model, unsigned int nAnim,
     const std::vector<LTABCAnim>& anims = model.GetAnims();
     if (nAnim >= anims.size() || anims[nAnim].m_Keyframes.empty()) return 0;
     const LTABCAnim& a = anims[nAnim];
-    const unsigned int nLen = a.m_Keyframes.back().m_nTime;
-    unsigned int t = (fSeconds > 0.0f) ? (unsigned int)(fSeconds * 1000.0f) : 0u;
-    if (nLen > 0) t = bLooping ? (t % nLen) : (t > nLen ? nLen : t);
+    const double t = LTAnimTimeline::SampleMs(double(fSeconds) * 1000.0, a.m_Keyframes.back().m_nTime, bLooping);
     unsigned int kf = 0;
     for (size_t k = 0; k < a.m_Keyframes.size(); ++k)
         if (a.m_Keyframes[k].m_nTime <= t) kf = (unsigned int)k;
@@ -722,9 +954,7 @@ void KeyframeSpan(const CLTABCModel& model, unsigned int nAnim,
     const std::vector<LTABCAnim>& anims = model.GetAnims();
     if (nAnim >= anims.size() || anims[nAnim].m_Keyframes.empty()) return;
     const LTABCAnim& a = anims[nAnim];
-    const float fLen = (float)a.m_Keyframes.back().m_nTime;
-    float t = (fSeconds > 0.0f) ? fSeconds * 1000.0f : 0.0f;
-    if (fLen > 0.0f) t = bLooping ? fmodf(t, fLen) : (t > fLen ? fLen : t);
+    const double t = LTAnimTimeline::SampleMs(double(fSeconds) * 1000.0, a.m_Keyframes.back().m_nTime, bLooping);
     unsigned int k0 = 0;
     for (size_t k = 0; k < a.m_Keyframes.size(); ++k)
         if ((float)a.m_Keyframes[k].m_nTime <= t) k0 = (unsigned int)k;

@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <chrono>
 #include <set>
+#include <array>
 
 namespace
 {
@@ -5423,6 +5424,29 @@ bool LTWorldScene_ProbeDump(const char* pBase)
 // and the software and Metal passes differ ONLY in where the triangles go. The
 // Metal backend drew no characters at all until this existed; copying these
 // rules into it would have been the seventh cross-renderer drift.
+namespace
+{
+    bool LegacyAnimatedBounds()
+    {
+        static const bool legacy = []() {
+            const bool off = getenv("LT_LEGACYANIMBOUNDS") != nullptr;
+            printf("[ANIMBOUNDS] %s\n", off
+                ? "legacy visibility bounds selected (LT_LEGACYANIMBOUNDS)"
+                : "pose-aware rescue of rejected animated models enabled");
+            fflush(stdout);
+            return off;
+        }();
+        return legacy;
+    }
+
+    bool TraceAnimatedBounds(const std::string& model)
+    {
+        static const char* filter = getenv("LT_ANIMBOUNDSTRACE");
+        return filter && *filter &&
+               (strcmp(filter, "*") == 0 || strcasestr(model.c_str(), filter));
+    }
+}
+
 bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
                                    DynamicDraw& out)
 {
@@ -5462,7 +5486,6 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
     const LTModelDraw::BlendFrom* pFrom = d.m_nBlendAnim >= 0 ? &from : nullptr;
     LTModelDraw::BlendOriginOffset(pM->m_Model, d.m_nAnim >= 0 ? (unsigned)d.m_nAnim : 0u,
                                    pFrom, ofs);
-    if (bDynMirror) ofs[0] = -ofs[0];
 
     // LT_YTRACE=1 -- where a character is drawn against where it
     // stands. "Levitating" and "sunk" are the same arithmetic with a
@@ -5541,28 +5564,9 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
         }
     }
 
-    float q[4] = { d.m_Quat[0], d.m_Quat[1], d.m_Quat[2], d.m_Quat[3] };
-    {
-        const float l = sqrtf(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
-        if (!(l > 1e-6f) || l != l) { q[0] = q[1] = q[2] = 0.0f; q[3] = 1.0f; }
-        else for (int k = 0; k < 4; ++k) q[k] /= l;
-    }
-
     float World[16], Place[16], ObjMVP[16];
-    LT3D::FromQuatPos(q, d.m_Pos, World);
-    memcpy(Place, World, sizeof(Place));
-    for (int c = 0; c < 3; ++c)
-        for (int r = 0; r < 3; ++r)
-            Place[r*4 + c] *= (d.m_Scale[c] > 0.0f ? d.m_Scale[c] : 1.0f);
-
-    if (ofs[0] != 0.0f || ofs[1] != 0.0f || ofs[2] != 0.0f)
-    {
-        float dd[3];
-        for (int r = 0; r < 3; ++r)
-            dd[r] = Place[r*4+0]*ofs[0] + Place[r*4+1]*ofs[1] + Place[r*4+2]*ofs[2];
-        const float sg = LTOriginOffsetSign();      // the donor adds it (5bt)
-        for (int r = 0; r < 3; ++r) { Place[r*4+3] += sg*dd[r]; World[r*4+3] += sg*dd[r]; }
-    }
+    LTModelDraw::BuildObjectFrames(d.m_Pos, d.m_Quat, d.m_Scale, ofs, bDynMirror,
+                                   LTOriginOffsetSign(), World, Place);
 
     LT3D::Multiply(MVP, Place, ObjMVP);
 
@@ -5611,6 +5615,47 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
             pPose = &pose;
     }
 
+    // Only the old sphere's rejects reach the expensive second test. The
+    // exact pose and placement are already available, including node control,
+    // extra trackers, cross-fade, origin offsets, scale and mirroring.
+    // Never invoke a second node-control callback just to test visibility.
+    const bool checkBounds = d.m_bCheckAnimatedBounds && ObjectCulling();
+    const bool traceBounds = !m_bReflecting && !d.m_bReallyClose &&
+                             TraceAnimatedBounds(d.sModel);
+    if (checkBounds)
+    {
+        if (pM->m_nAnimatedBounds < 0)
+            pM->m_nAnimatedBounds =
+                LTModelDraw::BuildAnimatedVisibilityBounds(pM->m_Model,
+                                                           pM->m_AnimatedBounds) ? 1 : 0;
+        LTModelDraw::VisibilityBox bounds;
+        const bool known = pPose && pM->m_nAnimatedBounds == 1 &&
+            LTModelDraw::PosedVisibilityBounds(pM->m_AnimatedBounds, *pPose,
+                                               Place, bDynMirror, bounds);
+        // Keep unknown/malformed bounds visible. Never introduce a new
+        // reject where the original test would have allowed the model.
+        const bool visible = !known || BoxVisibleNow(bounds.min, bounds.max);
+        if (traceBounds)
+        {
+            printf("[ANIMBOUNDS] model='%s' anim=%d elapsed=%.3f leaf=%d legacy=reject result=%s "
+                   "origin=(%.2f %.2f %.2f) bounds=(%.2f %.2f %.2f)..(%.2f %.2f %.2f)\n",
+                   d.sModel.c_str(), d.m_nAnim, d.m_fAnimTime, m_nVisLeaf,
+                   !known ? "unknown-keep" : visible ? "rescued" : "culled",
+                   d.m_Pos[0], d.m_Pos[1], d.m_Pos[2],
+                   bounds.min[0], bounds.min[1], bounds.min[2],
+                   bounds.max[0], bounds.max[1], bounds.max[2]);
+            fflush(stdout);
+        }
+        if (!visible) return false;
+    }
+    else if (traceBounds)
+    {
+        printf("[ANIMBOUNDS] model='%s' anim=%d elapsed=%.3f leaf=%d legacy=%s result=keep\n",
+               d.sModel.c_str(), d.m_nAnim, d.m_fAnimTime, m_nVisLeaf,
+               ObjectCulling() ? "accept" : "inactive");
+        fflush(stdout);
+    }
+
     // Opt-in comparison of the actual rendered placement and root pose
     // against the server's object position. Filter by model name so a
     // cutscene can be traced without recording every NPC in the world.
@@ -5635,6 +5680,76 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
                (int)(pPose && pPose->Count()), root[0], root[1], root[2],
                worldRoot[0], worldRoot[1], worldRoot[2]);
         fflush(stdout);
+    }
+
+    // Root node zero can remain still while the pelvis, arms and legs
+    // travel. Trace the whole rendered skeleton, its object origin, and
+    // projected head/root, by actor and simulation time (not model name).
+    if (!d.m_sPoseTraceActor.empty() && pPose && pPose->Count() &&
+        !LTWorldPortalPass() && d.m_nAnim >= 0 && (size_t)d.m_nAnim < anims.size())
+    {
+        struct PoseSample
+        {
+            float time = -1.0f;
+            std::array<float, 3> origin{};
+            std::vector<std::array<float, 3>> nodes;
+        };
+        static std::map<std::pair<std::string,std::string>, PoseSample> last;
+        auto& prev = last[{d.m_sPoseTraceActor, d.sModel}];
+        if (prev.time != d.m_fPoseTraceTime)
+        {
+            const auto& skeleton = pM->m_Model.GetNodes();
+            const float dt = d.m_fPoseTraceTime - prev.time;
+            const bool contiguous = prev.time >= 0.0f && dt > 0.0f && dt <= 0.25f &&
+                                    prev.nodes.size() == pPose->Count();
+            const float objectStep = contiguous
+                ? std::hypot(d.m_Pos[0]-prev.origin[0], d.m_Pos[1]-prev.origin[1],
+                             d.m_Pos[2]-prev.origin[2]) : 0.0f;
+            std::vector<std::array<float, 3>> current(pPose->Count());
+            float maxWorld = 0.0f, maxLocal = 0.0f;
+            unsigned int maxNode = 0;
+            float head[4] = {0, 0, 0, 0}, root[4] = {0, 0, 0, 0};
+            bool hasHead = false;
+            for (unsigned int n = 0; n < pPose->Count(); ++n)
+            {
+                const float* m = pPose->Get(n);
+                float point[3] = {bDynMirror ? -m[3] : m[3], m[7], m[11]};
+                float world[4], clip[4];
+                LT3D::TransformPoint(Place, point, world);
+                current[n] = {world[0], world[1], world[2]};
+                const bool isHead = strcasecmp(skeleton[n].m_sName.c_str(), "Head_node") == 0;
+                if (n == 0 || isHead)
+                {
+                    LT3D::TransformPoint(ObjMVP, point, clip);
+                    if (n == 0) std::memcpy(root, clip, sizeof(root));
+                    if (isHead) { std::memcpy(head, clip, sizeof(head)); hasHead = true; }
+                }
+                if (!contiguous) continue;
+                float delta[3], local[3];
+                for (int k = 0; k < 3; ++k)
+                {
+                    delta[k] = world[k] - prev.nodes[n][k];
+                    local[k] = delta[k] - (d.m_Pos[k] - prev.origin[k]);
+                }
+                const float displacement = std::hypot(delta[0], delta[1], delta[2]);
+                const float relative = std::hypot(local[0], local[1], local[2]);
+                if (displacement > maxWorld) { maxWorld = displacement; maxNode = n; }
+                maxLocal = std::max(maxLocal, relative);
+            }
+            // Clip coordinates retain W so camera cuts and off-screen
+            // actors can be distinguished from actual skeleton movement.
+            printf("[CINEPOSE] t=%.3f actor='%s' anim='%s' elapsed=%.3f fade=%.3f gap=%d dt=%.3f objStep=%.2f maxBoneWorld=%.2f maxBoneRelative=%.2f node='%s' rootClip=(%.2f %.2f %.2f %.2f) head=%d headClip=(%.2f %.2f %.2f %.2f)\n",
+                   d.m_fPoseTraceTime, d.m_sPoseTraceActor.c_str(),
+                   anims[d.m_nAnim].m_sName.c_str(), d.m_fAnimTime,
+                   d.m_fBlendWeight, int(!contiguous), contiguous ? dt : 0.0f,
+                   objectStep, maxWorld, maxLocal, skeleton[maxNode].m_sName.c_str(),
+                   root[0], root[1], root[2], root[3], int(hasHead),
+                   head[0], head[1], head[2], head[3]);
+            fflush(stdout);
+            prev.time = d.m_fPoseTraceTime;
+            prev.origin = {d.m_Pos[0], d.m_Pos[1], d.m_Pos[2]};
+            prev.nodes = std::move(current);
+        }
     }
 
     // ⚠️ THE SAME QUESTION AGAIN, BUT FOR THE POSED MESH. The bind pose
@@ -6039,12 +6154,29 @@ bool CLTWorldScene::ObjectCulling() const { return VisCulling() && !VisCullNoObj
 bool CLTVisCulledObjects::Get(unsigned int i, LTDynamicModel& out) const
 {
     if (!m_p->Get(i, out)) return false;
-    if (out.m_bReallyClose || !m_S.VisCulling()) return true;
+    out.m_bCheckAnimatedBounds = false;
+    if (out.m_bReallyClose || !m_S.ObjectCulling()) return true;
     float r = m_S.ModelRadius(out.sModel);
     if (r <= 0.0f) r = 256.0f;
     float s = 1.0f;
     for (int k = 0; k < 3; ++k) if (fabsf(out.m_Scale[k]) > s) s = fabsf(out.m_Scale[k]);
-    return m_S.SphereVisibleNow(out.m_Pos, r * s);
+    if (m_S.SphereVisibleNow(out.m_Pos, r * s)) return true;
+
+    if (!LegacyAnimatedBounds() && out.m_nAnim >= 0)
+    {
+        // A model's skeleton may travel far beyond its bind-pose radius while
+        // its object origin stays put. Defer the reject until the actual draw
+        // pose is available, rather than evaluating an approximation here.
+        out.m_bCheckAnimatedBounds = true;
+        return true;
+    }
+    if (TraceAnimatedBounds(out.sModel))
+    {
+        printf("[ANIMBOUNDS] model='%s' anim=%d elapsed=%.3f legacy=reject result=legacy-culled\n",
+               out.sModel.c_str(), out.m_nAnim, out.m_fAnimTime);
+        fflush(stdout);
+    }
+    return false;
 }
 
 bool CLTVisCulledObjects::GetSprite(unsigned int i, LTDynamicSprite& out) const
