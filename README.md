@@ -106,10 +106,13 @@ switches.
   [graphical launcher](README-rpi5-stage10-launcher.md).
 - `LT_LEGACYANIMFADE=1` restores the old single-key animation fade for
   comparison when investigating cinematic transitions.
-- `LT_SURFACEPAN_SCALE=0` disables the new BSP panning for comparison.
-  The default is 1; signed fractional values adjust its speed or direction.
-  `LT_SURFACEPAN_TRACE=1` logs the level's authored pan records at load time.
-  The original DX renderer's exact speed units still need a gameplay comparison.
+- `LT_SURFACEPAN_SCALE=0` disables BSP panning for comparison.
+  The default is 1, using authored editor texels per second normalized by the texture dimensions.
+  The default direction is corrected for texture-origin motion (verified in the Morocco Scene 3 driving cutscene).
+  Signed fractional values adjust speed; negative values reverse the corrected direction.
+  `LT_SURFACEPAN_LEGACY=1` restores the previous repeats-per-second interpretation for diagnostics only.
+  `LT_SURFACEPAN_TRACE=1` logs the level's authored pan records, scale and units at load time.
+  The original DX renderer's exact speed units have not been independently measured.
 
 ## Credits and game data
 

@@ -61,6 +61,15 @@ namespace
         return scale;
     }
 
+    bool SurfacePanLegacyRepeats()
+    {
+        static const bool legacy = [] {
+            const char* value = getenv("LT_SURFACEPAN_LEGACY");
+            return value && strcmp(value, "1") == 0;
+        }();
+        return legacy;
+    }
+
     std::string LowerOf(const std::string& s)
     {
         std::string o(s);
@@ -2610,8 +2619,9 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
                     if (valid && pan.Active(1.0)) ++count;
                 }
         }
-        printf("[SURFACEPAN] %s: %u moving effects, scale %.6g\n",
-               pWorldName ? pWorldName : "", count, SurfacePanScale());
+        printf("[SURFACEPAN] %s: %u moving effects, scale %.6g, units %s\n",
+               pWorldName ? pWorldName : "", count, SurfacePanScale(),
+               SurfacePanLegacyRepeats() ? "legacy repeats/sec" : "editor texels/sec");
         fflush(stdout);
     }
 
@@ -4792,7 +4802,10 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         if ((bEnvTex || bPan) && pSink && pSink->DeferDynamicUVPoly(q)) continue;
         float panU = 0.0f, panV = 0.0f;
         if (bPan)
-            sf.m_Pan.Offset(LTWorldSpriteClock(), panScale, MirrorWorld(), panU, panV);
+            sf.m_Pan.Offset(LTWorldSpriteClock(), panScale, MirrorWorld(),
+                            pTex->m_Width >> pTex->m_nUVShift,
+                            pTex->m_Height >> pTex->m_nUVShift, panU, panV,
+                            SurfacePanLegacyRepeats());
         const bool bEnv = bEnvTex && m_bEnvActive;
         float envN[3] = { 0.0f, 1.0f, 0.0f };
         if (bEnv)

@@ -288,6 +288,7 @@ int main(int argc,char** argv){
     }
     // Two brushes share a texture, but only one has a pan record. Repeated
     // renders must update the first UVs even with the static GPU cache on.
+    // 16 texels/second on a 16x16 texture is one repeat per second.
     CLTWorldScene panScene;assert(panScene.Load(&fm,"t01s02.dat"));
     auto& panBrushes=const_cast<std::vector<LTWorldModelHeader>&>(panScene.GetWorld().GetModels());
     for(int i=0;i<2;++i)
@@ -297,13 +298,17 @@ int main(int argc,char** argv){
         auto& brush=panBrushes.back();
         auto& surface=brush.m_Surfaces[0];
         surface.m_nFlags &= ~(1<<3);
-        surface.m_O[0]=x-4.0f;
-        if(i==0) assert(surface.m_Pan.Read("pan","1 0"));
+        surface.m_O[0]=x-2.0f;
+        if(i==0) assert(surface.m_Pan.Read("pan","16 0"));
         std::reverse(brush.m_Polys[0].m_Verts.begin(),brush.m_Polys[0].m_Verts.end());
     }
+    // Start at 1/8 of a repeat, then move a quarter. Only the correct
+    // origin-motion sign crosses the colour boundary (a half turn would
+    // change colour in either direction). At 1s the pattern repeats.
+    const double panTimes[]={0.0,0.25,1.0};
     for(int step=0;step<3;++step)
     {
-        LTWorldSetSpriteClock(step*0.5);
+        LTWorldSetSpriteClock(panTimes[step]);
         for(int i=0;i<2;++i)
         {
             const float x=1000.0f*i;
@@ -331,7 +336,7 @@ int main(int argc,char** argv){
             auto& surface=brush.m_Surfaces[0];
             surface.m_nFlags &= ~(1<<3);
             surface.m_O[0]=-4.0f;
-            assert(surface.m_Pan.Read("pan","1 0"));
+            assert(surface.m_Pan.Read("pan","16 0"));
             std::reverse(brush.m_Polys[0].m_Verts.begin(),brush.m_Polys[0].m_Verts.end());
             assert(skyPanScene.RegisterSkyObject(brush.m_sName.c_str(),i));
         }
