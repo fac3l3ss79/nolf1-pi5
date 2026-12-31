@@ -8,7 +8,9 @@
 // ----------------------------------------------------------------------- //
 
 #include "lt3d.h"
+#include "ltlightcalibration.h"
 #include "ltplayerflash.h"
+#include "ltbeamshaft.h"
 
 #include <algorithm>
 #include <cmath>
@@ -324,6 +326,9 @@ namespace
         // The lightmap counts only when all three corners carry one (5fc).
         const bool bLM = t.m_pLightMap && t.m_pLightMap->m_pRGBA
                       && !a.bNoLM && !b.bNoLM && !c.bNoLM;
+        // Outside the pixel loop: no environment lookups per pixel.
+        const float lmInvCap = bLM && LTLightCalibration::Enabled() ?
+                               LTLightCalibration::HighlightInvCap() : 0.0f;
 
         // Bounding box, clamped to the target and to the pixel centres that
         // can actually be covered.
@@ -500,7 +505,8 @@ namespace
                     float lm[4];
                     SampleLevel(t.m_pLightMap->m_pRGBA, t.m_pLightMap->m_Width,
                                 t.m_pLightMap->m_Height, lu, lv, true, lm);
-                    const float s = t.m_fLightMapScale;
+                    const float s = LTLightCalibration::EffectiveBakedScale(
+                        lm, t.m_fLightMapScale, lmInvCap);
                     r *= lm[0] * s; g *= lm[1] * s; b *= lm[2] * s;
                 }
 
@@ -1210,15 +1216,28 @@ namespace
                     CanvasSample(st.m_pTex, u, vv, st.m_bClamp, tex);
                 }
                 float src[4];
-                if (st.m_nColorOp == kLTFlashGradientColorOp)
+                const bool softCap = LTBeamShaft::IsSoftCapOp(st.m_nColorOp);
+                if (st.m_nColorOp == kLTFlashGradientColorOp ||
+                    st.m_nColorOp == LTBeamShaft::ColorOp || softCap)
                 {
                     const float half = (l0 * p0->uW + l1 * p1->uW + l2 * p2->uW) * w;
                     const float side = (l0 * p0->vW + l1 * p1->vW + l2 * p2->vW) * w;
-                    const float weight = LTFlashGradientWeight(half, side);
+                    float weight = st.m_nColorOp == LTBeamShaft::ColorOp ||
+                                   st.m_nColorOp == LTBeamShaft::SoftCapColorOp
+                        ? LTBeamShaft::Weight(half,side) : LTFlashGradientWeight(half,side);
+                    if (softCap)
+                    {
+                        // DrawCanvasTriangle preweights axial alpha by clip.w.
+                        // cW[3] is now the non-perspective projected coordinate.
+                        const float screenT = l0*p0->cW[3]+l1*p1->cW[3]+l2*p2->cW[3];
+                        weight *= LTBeamShaft::CapWeight(screenT);
+                    }
                     const float noise = LTFlashGradientNoise((float)x, (float)y);
                     for (int k = 0; k < 3; ++k)
                         src[k] = std::floor(Clamp01(dif[k]*weight)*255.0f + noise) / 255.0f;
-                    src[3] = dif[3]*weight;
+                    // Soft-cap RGB is premultiplied and uses ONE,ONE; its
+                    // encoded axial coordinate must not become output alpha.
+                    src[3] = softCap ? 0.f : dif[3]*weight;
                 }
                 else
                 {
@@ -1258,6 +1277,19 @@ int DrawCanvasTriangle(const LT3DTarget& target, const LT3DCanvasState& s,
 
     // The near plane, as DrawTriangle clips it: in front is z + w > 0.
     const LT3DCanvasVert* in[3] = { &a, &b, &c };
+    LT3DCanvasVert axial[3];
+    if (LTBeamShaft::IsSoftCapOp(s.m_nColorOp))
+    {
+        // Do this before clipping. Homogeneous interpolation of t*w,
+        // followed by division by w, preserves screen-linear axial t
+        // even at a generated near-plane vertex (as in the GLES shader).
+        for (int i=0;i<3;++i)
+        {
+            axial[i]=*in[i];
+            axial[i].m_RGBA[3]*=axial[i].m_Clip[3];
+            in[i]=&axial[i];
+        }
+    }
     LT3DCanvasVert kept[4];
     int nKept = 0;
     for (int i = 0; i < 3; ++i)

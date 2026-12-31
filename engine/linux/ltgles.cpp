@@ -7,6 +7,7 @@
 #include "ltgles_shaders.h"
 #include "ltmetal.h"
 #include "lt3d.h"
+#include "ltlightcalibration.h"
 #include "ltcomp.h"
 #include <algorithm>
 #include <cmath>
@@ -211,20 +212,7 @@ bool build(Program& p,const char* vs,const char* fs) {
     // the game's Saturate and LightSaturate controls (which stay in effect).
     const GLint capLoc=glGetUniformLocation(p.id,"lmHighlightInvCap");
     if(capLoc>=0){
-        static const float invCap=[](){
-            float cap=1.0f;
-            if(const char* str=getenv("LT_LM_HIGHLIGHT_CAP")){
-                char* end=nullptr;
-                const float v=strtof(str,&end);
-                if(end!=str && *end=='\0' && std::isfinite(v) &&
-                   (v==0.0f || (v>=1.0f && v<=2.0f))) cap=v;
-                else fprintf(stderr,"[GLES] invalid LT_LM_HIGHLIGHT_CAP; using 1.0\n");
-            }
-            if(cap==0.0f) printf("[GLES] lightmap highlight protection disabled\n");
-            else printf("[GLES] lightmap highlight cap=%.2f\n",cap);
-            fflush(stdout);
-            return cap>0.0f?1.0f/cap:0.0f;
-        }();
+        const float invCap=LTLightCalibration::HighlightInvCap();
         GLint last=0;
         glGetIntegerv(GL_CURRENT_PROGRAM,&last);
         glUseProgram(p.id);glUniform1f(capLoc,invCap);
@@ -712,7 +700,7 @@ void LTMetal_SetDynLights(const LT3DDynLights* p){
             dynHasFlash=true;dynColor[i][3]=2.0f;
             memcpy(dynFlashAxis[i],f.axis,3*sizeof(float));dynFlashAxis[i][3]=f.setback;
             dynFlashShape[i][0]=f.range;dynFlashShape[i][1]=f.startRadius;
-            dynFlashShape[i][2]=f.endRadius;dynFlashShape[i][3]=0;
+            dynFlashShape[i][2]=f.endRadius;dynFlashShape[i][3]=f.softAxial?1.0f:0.0f;
         }
     }
 }

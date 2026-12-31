@@ -11,6 +11,8 @@
 
 #include "Stdafx.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <cmath>
 #include "iltclient.h"
 #include "ClientUtilities.h"
 #include "LightFX.h"
@@ -201,11 +203,13 @@ CLightFX::~CLightFX()
 			pLightAnimLT = m_pClientDE->GetLightAnimLT();
 			if (pLightAnimLT)
 			{
-				LAInfo info;
-				pLightAnimLT->GetLightAnimInfo(m_hLightAnim, info);
-				info.m_iFrames[0] = LIGHTANIMFRAME_NONE;
-				info.m_iFrames[1] = LIGHTANIMFRAME_NONE;
-				pLightAnimLT->SetLightAnimInfo(m_hLightAnim, info);
+				LAInfo info = {};
+				if (pLightAnimLT->GetLightAnimInfo(m_hLightAnim, info) == LT_OK)
+				{
+					info.m_iFrames[0] = LIGHTANIMFRAME_NONE;
+					info.m_iFrames[1] = LIGHTANIMFRAME_NONE;
+					pLightAnimLT->SetLightAnimInfo(m_hLightAnim, info);
+				}
 			}
 		}
 	}
@@ -263,9 +267,7 @@ LTBOOL CLightFX::CreateObject(ILTClient *pClientDE)
 {
     if (!CSpecialFX::CreateObject(pClientDE)) return LTFALSE;
 
-    LTVector vZero, vPos;
-	LAInfo info;
-	vZero.Init();
+    LTVector vPos;
 
     LTRotation rRot;
     rRot.Init();
@@ -288,25 +290,24 @@ LTBOOL CLightFX::CreateObject(ILTClient *pClientDE)
 	INIT_OBJECTCREATESTRUCT(createStruct);
 
 	createStruct.m_ObjectType = OT_LIGHT;
-	createStruct.m_Flags = FLAG_VISIBLE | m_dwLightFlags;
-
-	if(m_hLightAnim != INVALID_LIGHT_ANIM)
-		createStruct.m_Flags |= FLAG_ONLYLIGHTOBJECTS;
+	// Start hidden until Update reads the actual server switch state.
+	createStruct.m_Flags = m_dwLightFlags & ~FLAG_VISIBLE;
 
 	createStruct.m_Pos = vPos;
 	createStruct.m_Rotation = rRot;
 
 	m_hObject = m_pClientDE->CreateObject(&createStruct);
 
-	if (m_hObject)
+	if (!m_hObject) return LTFALSE;
+	if (getenv("LT_SWITCHLIGHT_TRACE"))
 	{
-		m_pClientDE->GetLightAnimLT()->GetLightAnimInfo(m_hLightAnim, info);
-		UpdateLightRadius(info);
-		UpdateLightIntensity(info);
-		m_pClientDE->GetLightAnimLT()->SetLightAnimInfo(m_hLightAnim, info);
+		printf("[SWITCHLIGHT/C] create anim=%u flags=0x%x intensity=(%.3f,%.3f) wave=%u radius=(%.1f,%.1f) wave=%u\n",
+		       (unsigned)m_hLightAnim, (unsigned)m_dwLightFlags,
+		       m_fIntensityMin, m_fIntensityMax, (unsigned)m_nIntensityWaveform,
+		       m_fRadiusMin, m_fRadiusMax, (unsigned)m_nRadiusWaveform);
+		fflush(stdout);
 	}
-
-    return LTTRUE;
+	return Update();
 }
 
 
@@ -320,9 +321,10 @@ LTBOOL CLightFX::CreateObject(ILTClient *pClientDE)
 LTBOOL CLightFX::Update()
 {
     ILTLightAnim *pLightAnimLT;
-	LAInfo info;
+	LAInfo info = {};
+	info.m_vLightColor.Init();
 
-    if (!m_pClientDE) return LTFALSE;
+    if (!m_pClientDE || !m_hObject) return LTFALSE;
 
 	if (m_hServerObject)
 	{
@@ -336,24 +338,33 @@ LTBOOL CLightFX::Update()
         return LTFALSE;
 	}
 
-    uint32 dwFlags;
+    uint32 dwFlags = 0;
 	m_pClientDE->GetObjectUserFlags(m_hServerObject, &dwFlags);
     LTBOOL bOn = ((dwFlags & USRFLG_VISIBLE) != 0);
 
 	dwFlags = m_pClientDE->GetObjectFlags(m_hObject);
+	const bool bWasOn = (dwFlags & FLAG_VISIBLE) != 0;
 
-	// Setup LightAnim info..
+	// Only a valid light animation substitutes for the dynamic world light.
 	pLightAnimLT = m_pClientDE->GetLightAnimLT();
-	pLightAnimLT->GetLightAnimInfo(m_hLightAnim, info);
+	const bool bHasLightAnim = pLightAnimLT && m_hLightAnim != INVALID_LIGHT_ANIM &&
+		pLightAnimLT->GetLightAnimInfo(m_hLightAnim, info) == LT_OK;
+	const bool bNewLightAnim = bHasLightAnim && !(dwFlags & FLAG_ONLYLIGHTOBJECTS);
+	if (bHasLightAnim)
+		dwFlags |= FLAG_ONLYLIGHTOBJECTS;
+	else if (!(m_dwLightFlags & FLAG_ONLYLIGHTOBJECTS))
+		dwFlags &= ~FLAG_ONLYLIGHTOBJECTS;
 
 	// Use our object's position.
 	m_pClientDE->GetObjectPos(m_hObject, &info.m_vLightPos);
 
 	if (bOn)
 	{
-		if (m_nIntensityWaveform != WAVE_NONE)
+		// OFF resets the radius to RadiusMin. On the next ON (and the
+		// initial ON), restore both values even for constant waveforms.
+		if (!bWasOn || bNewLightAnim || m_nIntensityWaveform != WAVE_NONE)
 			UpdateLightIntensity(info);
-		if (m_nRadiusWaveform != WAVE_NONE)
+		if (!bWasOn || bNewLightAnim || m_nRadiusWaveform != WAVE_NONE)
 			UpdateLightRadius(info);
 
 		// Make sure we're animating...
@@ -375,9 +386,18 @@ LTBOOL CLightFX::Update()
 		dwFlags &= ~FLAG_VISIBLE;
 	}
 
-	pLightAnimLT->SetLightAnimInfo(m_hLightAnim, info);
-
+	if (bHasLightAnim)
+		pLightAnimLT->SetLightAnimInfo(m_hLightAnim, info);
 	m_pClientDE->SetObjectFlags(m_hObject, dwFlags);
+	if ((bWasOn != (bOn != 0) || bNewLightAnim) && getenv("LT_SWITCHLIGHT_TRACE"))
+	{
+		printf("[SWITCHLIGHT/C] %s anim=%u valid=%d shadow=%d radius=%.1f blend=%.3f colour=(%.0f,%.0f,%.0f) flags=0x%x\n",
+		       bOn ? "ON" : "OFF", (unsigned)m_hLightAnim, (int)bHasLightAnim,
+		       (int)info.m_bShadowMap, m_fCurrentRadius, info.m_fBlendPercent,
+		       info.m_vLightColor.x, info.m_vLightColor.y, info.m_vLightColor.z,
+		       (unsigned)dwFlags);
+		fflush(stdout);
+	}
     return LTTRUE;
 }
 
@@ -421,7 +441,21 @@ void CLightFX::UpdateLightIntensity(LAInfo &info)
 
     LTFLOAT fValue = GetWaveValue(m_nIntensityWaveform, m_fIntensityMin, m_fIntensityMax, fTheta);
 
-	info.m_fBlendPercent = (fValue - m_fIntensityMin) / (m_fIntensityMax - m_fIntensityMin);
+	// Constant or equal-endpoint lights contribute their full authored
+	// lightmap when enabled. In particular, do not send 0/0 to the atlas.
+	if (!std::isfinite(fValue) || fValue <= 0.0f)
+	{
+		fValue = 0.0f;
+		info.m_fBlendPercent = 0.0f;
+	}
+	else if (m_nIntensityWaveform == WAVE_NONE || !(m_fIntensityMax > m_fIntensityMin))
+		info.m_fBlendPercent = 1.0f;
+	else
+	{
+		const LTFLOAT fBlend = (fValue - m_fIntensityMin) / (m_fIntensityMax - m_fIntensityMin);
+		info.m_fBlendPercent = !std::isfinite(fBlend) ? 0.0f :
+			(fBlend < 0.0f ? 0.0f : (fBlend > 1.0f ? 1.0f : fBlend));
+	}
 
 	SetColor(0.5f + m_vColor.x * fValue, 0.5f + m_vColor.y * fValue, 0.5f + m_vColor.z * fValue, info);
 }

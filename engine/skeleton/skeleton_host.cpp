@@ -52,6 +52,7 @@
 #include "ltscene.h"
 #include "ltworldcollide.h"
 #include "ltconsole.h"
+#include "ltshadowcamera.h"
 #include "ltmathimpl.h"
 #include "ltnullcursor.h"
 #include "ltstringmgr.h"
@@ -3593,6 +3594,27 @@ extern "C" int NOLF1_Main(int argc, char** argv)
             printf("⚠️  NO GAME RESOURCES. Set NOLF_GAME_DIR to a colon-separated\n"
                    "    list of directories holding startup.txt and the .rez files.\n");
         }
+    }
+
+    // Stage 8B: register missing shadow controls before the client shell can
+    // suppress them. Recover the stale DrawShadows=1/MaxModelShadows=0 pair
+    // left in saved configs by the old repeated cinematic save bug.
+    if (LTCharacterShadow::Enabled())
+    {
+        CLTConsole* c = LTGetConsole();
+        if (!c->Find("DrawShadows")) c->Set("DrawShadows", "1");
+        if (!c->Find("MaxModelShadows"))
+            c->Set("MaxModelShadows", c->GetFloat(c->Find("DrawShadows")) > 0 ? "1" : "0");
+        else if (LTShadowCamera::RecoverStaleZero(
+                     c->GetFloat(c->Find("DrawShadows")),
+                     c->GetFloat(c->Find("MaxModelShadows"))))
+        {
+            c->Set("MaxModelShadows", "1");
+            printf("[CHARSHADOW] recovered stale saved MaxModelShadows=0 (DrawShadows enabled)\n");
+        }
+        if (!c->Find("ModelShadowProj")) c->Set("ModelShadowProj", "0");
+        if (!c->Find("ModelShadowAlpha")) c->Set("ModelShadowAlpha", "230");
+        if (!c->Find("ModelShadowOffset")) c->Set("ModelShadowOffset", "0.05");
     }
 
     // ⚠️ AN INITIAL RENDER MODE, BEFORE THE GAME EXISTS.

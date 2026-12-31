@@ -12,6 +12,7 @@
 
 #include "Stdafx.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include "iltserver.h"
 #include "ClientLightFX.h"
 #include "SFXMsgIds.h"
@@ -401,6 +402,7 @@ void ClientLightFX::HandleTrigger( HOBJECT hSender, HMESSAGEREAD hRead )
 	const char* szMsg = (const char*)g_pLTServer->ReadFromMessageDWord(hRead);
 
     uint32 dwUsrFlags = g_pLTServer->GetObjectUserFlags(m_hObject);
+    const uint32 dwOldUsrFlags = dwUsrFlags;
     uint32 dwFlags    = g_pLTServer->GetObjectFlags(m_hObject);
 
     if ( _stricmp(szMsg, "TOGGLE") == 0)
@@ -426,6 +428,14 @@ void ClientLightFX::HandleTrigger( HOBJECT hSender, HMESSAGEREAD hRead )
 
     g_pLTServer->SetObjectFlags(m_hObject, dwFlags);
     g_pLTServer->SetObjectUserFlags(m_hObject, dwUsrFlags);
+    if (getenv("LT_SWITCHLIGHT_TRACE"))
+    {
+        const char* name = g_pLTServer->GetObjectName(m_hObject);
+        printf("[SWITCHLIGHT/S] t=%.3f '%s' command=%s visible=%d->%d\n",
+               g_pLTServer->GetTime(), name ? name : "(unnamed)", szMsg,
+               !!(dwOldUsrFlags & USRFLG_VISIBLE), !!(dwUsrFlags & USRFLG_VISIBLE));
+        fflush(stdout);
+    }
 }
 
 

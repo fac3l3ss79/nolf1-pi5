@@ -12,6 +12,7 @@ struct LTFlashFootprint
     float startRadius = 0;
     float endRadius = 0;
     float setback = 0;          // light centre lies this far before the hit
+    bool softAxial = false;    // Stage 10D: NPC-only continuous axial limits
     bool active() const { return range > 0.001f; }
 };
 
@@ -81,7 +82,18 @@ inline float LTFlashFootprintWeight(const LTFlashFootprint& f, float dx, float d
     if (radial2 < 0.0f) radial2 = 0.0f;
     const float edge = 1.0f - radial2/(radius*radius);
     if (!(edge > 0.0f)) return 0.0f;
-    return edge*edge*(3.0f - 2.0f*edge);
+    float weight = edge*edge*(3.0f - 2.0f*edge);
+    if (f.softAxial)
+    {
+        // Fade only the boundaries: preserve the entire impact core and
+        // most oblique-receiver reach. Match flashWeight in the GLES shader.
+        const float nearSpan = std::fmin(f.startRadius, f.range*0.25f);
+        const float a = std::fmin(1.0f, t/nearSpan);
+        const float b = std::fmin(1.0f, std::fmax(0.0f,
+            (f.range + f.endRadius - t)/(f.endRadius*0.45f)));
+        weight *= a*a*(3.0f-2.0f*a)*b*b*(3.0f-2.0f*b);
+    }
+    return weight;
 }
 
 // The Linux client game is linked into the same host as this scene object.

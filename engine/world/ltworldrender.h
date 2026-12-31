@@ -33,8 +33,13 @@
 #include <functional>
 
 #include "ltworld.h"
+#include "ltmodelambientgrid.h"
+#include "ltmodelsunlight.h"
+#include "ltmodellocalocclusion.h"
+#include "ltcharactershadow.h"
 #include "ltworldvis.h"
 #include "lt3d.h"
+#include "ltbeamfidelity.h"
 #include "ltatmosphere.h"
 #include "ltabc.h"
 
@@ -394,6 +399,12 @@ struct LTDynamicModel
 
     // World-space characters and their held weapons can use baked local fill.
     bool        m_bCharacterLight = false;
+    // Only actual actors/bodies, not their attached weapons.
+    bool        m_bCharacterShadow = false;
+    float       m_ShadowHalf[3] = {};
+    // The client requested recalculation of directional model lighting.
+    // Only combined with REALLYCLOSE for the viewmodel environment sample.
+    bool        m_bDynamicDirLight = false;
 
     // Set only by CLTVisCulledObjects when the legacy sphere rejected an
     // animated model. PrepareDynamic can then rescue it using the draw pose.
@@ -456,6 +467,7 @@ struct LTDynamicLight
     unsigned int    m_Flags;
     bool            m_bSoftFalloff = false;
     LTFlashFootprint m_FlashFootprint;
+    LTBeamFidelity::Impact m_BeamImpact;
 };
 
 // ⚠️ A CANVAS PRIMITIVE (HANDOVER 5fo) -- what the game drew this frame through
@@ -647,6 +659,8 @@ public:
     { m_FogWorld = world; m_FogSky = sky; }
     void SetVerticalFog(const LTVerticalFog& fog) { m_VerticalFog = fog; }
     void SetCloudMapEnabled(bool enabled) { m_bCloudMapEnabled=enabled; }
+    void SetCharacterShadowSettings(const LTCharacterShadow::Settings& s)
+    { m_CharacterShadowSettings = s; }
     bool SetSkyPanTexture(const char* name);
     bool SetSkyPanInfo(float x, float z, float sx, float sz);
     const LTFogState&   FogWorld() const { return m_FogWorld; }
@@ -766,6 +780,9 @@ public:
     // defaults 1 and 1; NOLF's autoexec.cfg says LightSaturate 0.5). The host
     // sets them from the console.
     static void         SetDynLightConsts(float fLightSaturate, bool bSaturate);
+    // Stage 11: refresh existing renderer controls from the live console.
+    static void         ApplyLightingCalibration(const char* lightSaturate,
+                            const char* saturate, const char* modelAdd);
 
     // The PropTypes attribute file this scene resolved its props against.
     const CLTPropTypes& GetPropTypes() const { return m_PropTypes; }
@@ -1203,6 +1220,8 @@ private:
         float   m_Color[3];     // 0..255, BrightScale applied
         float   m_fRadius;
         bool    m_bSpot;        // a DirLight: cone around m_Dir
+        bool    m_bGridLight;   // already deposited into the optional runtime table
+        bool    m_bClipLight;   // authored ClipLight, direct local candidate only
         float   m_Dir[3];       // spot axis, unit
         float   m_fCosHalf;     // cos(FOV/2)
         std::string m_sName;    // for the trace
@@ -1218,16 +1237,37 @@ private:
         bool                            m_bLit;
         LTModelDraw::LTModelLighting    m_Light;
         bool                            m_bMirror;
+        bool                            m_bShadow = false;
     };
     bool                PrepareDynamic(const LTDynamicModel& d, const float* MVP,
-                                       DynamicDraw& out);
+                                       DynamicDraw& out, const float* pViewEye = nullptr);
+
+    LTCharacterShadow::Settings m_CharacterShadowSettings;
+    void QueueCharacterShadow(const LTDynamicModel& d, const DynamicDraw& dd,
+                              std::vector<LTCharacterShadow::Caster>& casters) const;
+    void DrawCharacterShadows(const LT3DTarget& t, const float* MVP, const float* eye,
+                              std::vector<LTCharacterShadow::Caster>& casters, Stats& st,
+                              ILTWorldGeomSink* sink = nullptr);
 
     void                BuildModelLights();
+    void                BuildModelAmbientGrid();
+    void                BuildModelSunLights();
+    bool                SampleModelSun(const float* p, bool trace,
+                                       LTModelSunLight::Source& source) const;
     void                ComputeModelLighting(const float* pPos3,
                                              LTModelDraw::LTModelLighting& out,
-                                             bool bTrace, bool bCharacterFill) const;
-    bool                SampleBakedModelAmbient(const float* pPos3, float* pRGB) const;
+                                             bool bTrace, bool bCharacterFill,
+                                             const std::vector<float>* pPosedLightD2 = nullptr,
+                                             const float* pPosedCentre = nullptr,
+                                             const float* pViewEye = nullptr,
+                                             const LTModelDraw::VisibilityBox* pBeamBounds = nullptr) const;
+    bool                SampleBakedModelAmbient(const float* pPos3, float* pRGB, bool bTrace) const;
+    bool                SampleModelAmbientRay(const float* from, const float* to,
+                                              float* hit, float* rgb, bool bTrace) const;
     std::vector<ModelLight>                 m_ModelLights;
+    LTModelAmbientGrid::Grid                m_ModelAmbientGrid;
+    std::vector<LTModelSunLight::Source>     m_ModelSunLights;
+    std::vector<LTModelSunLight::Triangle>   m_ModelSunSky;
     float                                   m_WorldAmbient[3];  // 0..255
 
     // ⚠️ THIS FRAME'S DYNAMIC LIGHTS (5ey), world space, from the dynamic
@@ -1239,6 +1279,8 @@ private:
     bool                DynLightsIn(const float* pLocal, const float* pEye3,
                                     struct LT3DDynLights& out) const;
     std::vector<LTDynamicLight>             m_FrameLights;
+    mutable LTModelLocalOcclusion::Budget   m_LocalOcclusionBudget;
+    unsigned                                m_LocalOcclusionFrames = 0;
 
     CLTFileMgr*                             m_pFileMgr;
     CLTWorld                                m_World;

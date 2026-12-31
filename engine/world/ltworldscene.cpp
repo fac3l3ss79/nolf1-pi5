@@ -179,6 +179,10 @@ void LTWorldScene_ResetLightAnims()
     for (size_t i = 0; i < A.size(); ++i)
     {
         LTWorldLightAnim& la = A[i];
+        if (i != 0 && LATraceOn())
+            printf("[LATRACE] available animation %zu: '%s' frames=%u shadow=%d polygons=%zu\n",
+                   i, la.m_sName.c_str(), la.m_nFrames, (int)la.m_bShadowMap,
+                   la.m_Polys.size());
         const unsigned int nFrame = (i == 0) ? 0u : 0xFFFFFFFFu;
         if (la.m_iFrames[0] == nFrame && la.m_iFrames[1] == nFrame && la.m_fPercentBetween == 0.0f
             && la.m_fBlendPercent == 1.0f) continue;
@@ -187,4 +191,5 @@ void LTWorldScene_ResetLightAnims()
         la.m_fBlendPercent = 1.0f;
         ++la.m_nChange;
     }
+    if (LATraceOn()) fflush(stdout);
 }

@@ -23,6 +23,8 @@
 #include "VehicleMgr.h"
 #if defined(__linux__)
 #include "ltflashfootprint.h"
+#include "ltbeamfidelity.h"
+#include "ltbeamshaft.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -324,6 +326,7 @@ void CFlashLight::Update()
     LTFLOAT fLightRadius = g_cvarFLMinLightRadius.GetFloat() +
 		((g_cvarFLMaxLightRadius.GetFloat() - g_cvarFLMinLightRadius.GetFloat()) * fDist / g_cvarFLMaxLightDist.GetFloat());
 #if defined(__linux__)
+    const float authoredRadius = fLightRadius;
     if (bSharedBeam)
     {
         static const float playerSpread = LTPlayerFlashSpread(getenv("LT_PLAYERFLASH_SPREAD"));
@@ -339,6 +342,9 @@ void CFlashLight::Update()
             fLightRadius = bHit ? LTFlashProfileSpotRadius(fDist,
                 g_cvarFLMinLightRadius.GetFloat(), g_cvarFLMaxLightRadius.GetFloat(),
                 spotSpread) : 0.0f;
+            if (LTBeamFidelity::Enabled() && bHit)
+                fLightRadius = LTBeamFidelity::PlayerRadius(authoredRadius, fLightRadius,
+                    g_cvarFLMaxLightRadius.GetFloat());
         }
     }
 #endif
@@ -367,11 +373,22 @@ void CFlashLight::Update()
         if (!footprint.active()) fLightRadius = 0.0f;
         else if (spread > 1.0f)
             fLightRadius = LTFlashSpreadBoundingRadius(fLightRadius, litWidth);
-        LTScene_SetFlashlightFootprint((void*)m_hLight, footprint);
+        // The aligned NPC footprint also has hard axial clipping planes.
+        // Feather its margins without changing the central hit light.
+        footprint.softAxial = bGuardBeam && LTBeamFidelity::Enabled() &&
+            LTBeamShaft::NPCSoftCapEnabled();
     }
+    // Clear stale metadata when the aligned guard path is inactive.
+    LTScene_SetFlashlightFootprint((void*)m_hLight, footprint);
 #endif
     g_pLTClient->SetLightRadius(m_hLight, fLightRadius);
 #if defined(__linux__)
+    // This metadata is only for model receivers; the world keeps the same
+    // endpoint light/guard footprint. Clear on every non-hit or legacy path.
+    const float axis[3] = {vDir.x,vDir.y,vDir.z};
+    const auto impact = LTBeamFidelity::MakeImpact(
+        LTBeamFidelity::Enabled() && bSharedBeam && bHit && fLightRadius>0.f,axis);
+    LTScene_SetBeamImpact((void*)m_hLight,impact);
     // Optional older guard-spread code can create a radius on a miss.
     // Do not let that compatibility path reintroduce a floating light.
     if (bGuardBeam && !bHit && fLightRadius > 0.0f)
@@ -411,6 +428,9 @@ void CFlashLight::Update()
                 printf("[NPCFLASH] centered-ribbon=1 hit=%d dist=%.1f radius=%.1f maxRange=%.1f\n",
                        (int)bHit, fDist, fLightRadius,
                        LTNPCFlashRange(getenv("LT_NPCFLASH_RANGE")));
+            if (LTBeamFidelity::Enabled())
+                printf("[BEAM10-FLASH] hit=%d radius=%.1f authored=%.1f modelImpact=%d\n",
+                       int(bHit),fLightRadius,authoredRadius,int(impact.active));
             printf("[FLASH] hit=%d dist=%.1f radius=%.1f origin=(%.1f %.1f %.1f) end=(%.1f %.1f %.1f) beam=%g\n",
                    (int)bHit, fDist, fLightRadius, vPos.x, vPos.y, vPos.z,
                    vEndPos.x, vEndPos.y, vEndPos.z, g_cvarFLPolyBeam.GetFloat());
@@ -526,6 +546,24 @@ void CFlashLight::Update()
                 // radius of the endpoint's spherical dynamic light.
                 pls.fMaxWidth = LTFlashProfileEndWidth(pls.fMinWidth, fDist,
                     shaftSpread, g_cvarFLBeamRadius.GetFloat());
+                if (LTBeamFidelity::Enabled())
+                {
+                    pls.fMaxWidth = LTBeamFidelity::PlayerEndWidth(pls.fMaxWidth, fLightRadius, fill);
+                    if (LTBeamShaft::Enabled() && bHit)
+                    {
+                        static const float shaftFill = LTFlashProfileValue(
+                            getenv("LT_BEAMSHAFT_FILL"), 1.0f, .65f, 1.0f);
+                        pls.fMaxWidth = LTBeamShaft::EndWidth(
+                            pls.fMaxWidth, pls.fMinWidth, fLightRadius, shaftFill);
+                        if (getenv("LT_FLASHTRACE"))
+                        {
+                            static unsigned frames=0;
+                            if ((frames++%120)==0)
+                                printf("[BEAM10B-SHAFT] width=%.1f poolDiameter=%.1f fill=%.2f\n",
+                                       pls.fMaxWidth,2.f*fLightRadius,shaftFill);
+                        }
+                    }
+                }
                 // Subtle warm beam; preserve the authored alpha setting.
                 pls.vInnerColorStart.z *= 0.96f;
                 pls.vInnerColorEnd.z *= 0.96f;

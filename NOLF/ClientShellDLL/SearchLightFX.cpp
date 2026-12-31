@@ -14,6 +14,9 @@
 #include "SearchLightFX.h"
 #include "GameClientShell.h"
 #include "ClientWeaponUtils.h"
+#if defined(__linux__)
+#include "ltbeamfidelity.h"
+#endif
 
 extern CGameClientShell* g_pGameClientShell;
 
@@ -228,13 +231,26 @@ LTBOOL CSearchLightFX::Update()
 	qInfo.m_From		= vPos;
 	qInfo.m_To			= vDest;
 
-    if (g_pLTClient->IntersectSegment(&qInfo, &iInfo))
+    const LTBOOL bHit = g_pLTClient->IntersectSegment(&qInfo, &iInfo);
+    if (bHit)
 	{
 		vDest = iInfo.m_Point;
 	}
 
     LTVector vDir = vDest - vPos;
     LTFLOAT fDistance = vDir.Mag();
+#if defined(__linux__)
+    if (LTBeamFidelity::Enabled() && (!std::isfinite(fDistance) || fDistance<=.001f))
+    {
+        m_pClientDE->SetObjectFlags(m_hBeam,m_pClientDE->GetObjectFlags(m_hBeam)&~FLAG_VISIBLE);
+        if (m_hLight)
+        {
+            m_pClientDE->SetLightRadius(m_hLight,0.f);
+            LTScene_SetBeamImpact((void*)m_hLight,{});
+        }
+        return LTTRUE;
+    }
+#endif
 	vDir.Norm();
 
     LTVector vNewPos = vPos + vDir * fDistance/2.0f;
@@ -258,6 +274,28 @@ LTBOOL CSearchLightFX::Update()
 
 	if (m_hLight)
 	{
+#if defined(__linux__)
+        if (LTBeamFidelity::Enabled())
+        {
+            // Preserve authored beam length/model/alpha/rotation and the
+            // real hit. No floating endpoint lamp on a miss, or setback
+            // beyond the emitter on a close hit.
+            const float setback=LTBeamFidelity::SearchSetback(fDistance);
+            vDest -= vDir*setback;
+            m_pClientDE->SetObjectPos(m_hLight,&vDest);
+            m_pClientDE->SetLightRadius(m_hLight,bHit ? m_cs.fLightRadius : 0.f);
+            const float axis[3]={vDir.x,vDir.y,vDir.z};
+            LTScene_SetBeamImpact((void*)m_hLight,LTBeamFidelity::MakeImpact(bHit!=LTFALSE,axis));
+            if (getenv("LT_FLASHTRACE"))
+            {
+                static unsigned frames=0;
+                if ((frames++%120)==0)
+                    printf("[BEAM10-SEARCH] hit=%d length=%.1f radius=%.1f setback=%.1f\n",
+                           int(bHit),fDistance,bHit ? m_cs.fLightRadius : 0.f,setback);
+            }
+            return LTTRUE;
+        }
+#endif
 		vDest -= (vDir * 5.0f);
 		m_pClientDE->SetObjectPos(m_hLight, &vDest);
 	}

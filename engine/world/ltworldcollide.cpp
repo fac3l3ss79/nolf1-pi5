@@ -11,9 +11,11 @@
 
 #include "ltworldcollide.h"
 #include "ltworld.h"
+#include "ltcharactershadow.h"
 
 #include <algorithm>
 #include <math.h>
+#include <cmath>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +26,23 @@ namespace
     const unsigned int kWIF_MOVEABLE = (1u << 1);   // a brush world model (de_world.h)
     const unsigned int kSURF_SOLID  = (1u << 0);
     const unsigned int kSURF_SKY    = (1u << 4);
+
+    // Gameplay collision includes invisible clip brushes and glass. They
+    // must not be interpreted as opaque light blockers. Unknown material
+    // or owner means fail open, not black models.
+    bool LightBlocker(const CLTWorld& world, unsigned int id)
+    {
+        unsigned int m, q;
+        if (!LTWorldPolyDecode(id, &m, &q)) return false;
+        const auto& models = world.GetModels();
+        if (m >= models.size() || q >= models[m].m_Polys.size()) return false;
+        const auto& M = models[m];
+        const auto& po = M.m_Polys[q];
+        if (po.m_nSurface >= M.m_Surfaces.size()) return false;
+        const auto& sf = M.m_Surfaces[po.m_nSurface];
+        const unsigned int nonOpaque = (1u<<2) | (1u<<3) | kSURF_SKY;
+        return (sf.m_nFlags & kSURF_SOLID) && !(sf.m_nFlags & nonOpaque);
+    }
 
     inline float Dot(const float* a, const float* b)
     { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
@@ -832,7 +851,8 @@ namespace
 // ----------------------------------------------------------------------- //
 
 bool CLTWorldCollide::RayStatic(const float* o, const float* d, float fLen, bool bGrid,
-                                float* pBest, float* pNormal3, unsigned int* pPoly) const
+                                float* pBest, float* pNormal3, unsigned int* pPoly,
+                                const CLTWorld* lightWorld) const
 {
     static const bool s_bTwoSidedModels = []() {
         const bool b = (getenv("LT_TWOSIDEDMODELS") != 0);
@@ -847,9 +867,10 @@ bool CLTWorldCollide::RayStatic(const float* o, const float* d, float fLen, bool
     auto test = [&](size_t i)
     {
         if (TriOff(i)) return;
+        if (lightWorld && (i >= m_TriPoly.size() || !LightBlocker(*lightWorld, m_TriPoly[i]))) return;
         const float* v = &m_Tris[i * 9];
         float t, n[3];
-        const bool bFront = !s_bTwoSidedModels && i < m_TriFront.size() && m_TriFront[i];
+        const bool bFront = !lightWorld && !s_bTwoSidedModels && i < m_TriFront.size() && m_TriFront[i];
         if (!SegTri(o, d, fBest, v, v+3, v+6, &t, n, bFront)) return;
         if (t < fBest || (bHit && t == fBest && i < nBestTri))
         {
@@ -950,12 +971,14 @@ bool CLTWorldCollide::RayStatic(const float* o, const float* d, float fLen, bool
 // when the segment does not pass within kRayPad of its box; the rest are
 // tested in the old order, so a tie still goes to the same triangle.
 bool CLTWorldCollide::RayDynamic(const float* o, const float* d, bool bCull,
-                                 float* pBest, float* pNormal3) const
+                                 float* pBest, float* pNormal3, const CLTWorld* lightWorld) const
 {
-    const std::vector<float>& dyn = m_bDynRay ? m_DynRay : m_Dyn;     // DEVIATIONS E-008
-    const std::vector<float>& box = m_bDynRay ? m_DynRayBox : m_DynBox;
+    // Use the live solid list for lighting because it retains polygon IDs.
+    // The gameplay-only ray list can contain invisible/non-solid proxies.
+    const std::vector<float>& dyn = !lightWorld && m_bDynRay ? m_DynRay : m_Dyn;     // DEVIATIONS E-008
+    const std::vector<float>& box = !lightWorld && m_bDynRay ? m_DynRayBox : m_DynBox;
     const size_t nDyn = dyn.size() / 9;
-    const bool bFront = !TwoSidedDoors();
+    const bool bFront = !lightWorld && !TwoSidedDoors();
     if (box.size() != ((nDyn + kDynBlock - 1) / kDynBlock) * 6) bCull = false;
     bool bWon = false;
     for (size_t b = 0; b * kDynBlock < nDyn; ++b)
@@ -964,6 +987,7 @@ bool CLTWorldCollide::RayDynamic(const float* o, const float* d, bool bCull,
         const size_t e = (b + 1) * kDynBlock < nDyn ? (b + 1) * kDynBlock : nDyn;
         for (size_t i = b * kDynBlock; i < e; ++i)
         {
+            if (lightWorld && (i >= m_DynPoly.size() || !LightBlocker(*lightWorld, m_DynPoly[i]))) continue;
             const float* v = &dyn[i * 9];
             float t, n[3];
             if (SegTri(o, d, *pBest, v, v+3, v+6, &t, n, bFront) && t < *pBest)
@@ -971,6 +995,84 @@ bool CLTWorldCollide::RayDynamic(const float* o, const float* d, bool bCull,
         }
     }
     return bWon;
+}
+
+bool CLTWorldCollide::RayLightBlocked(const CLTWorld& world, const float* from,
+                                      const float* to) const
+{
+    if (!m_bBuilt || !from || !to) return false;
+    float dir[3], len2 = 0.f;
+    for (int k=0;k<3;++k)
+    {
+        if (!std::isfinite(from[k]) || !std::isfinite(to[k])) return false;
+        dir[k] = to[k]-from[k]; len2 += dir[k]*dir[k];
+    }
+    if (!std::isfinite(len2) || !(len2 > 0.f)) return false;
+    const float len = sqrtf(len2);
+    for (int k=0;k<3;++k) dir[k] /= len;
+    float best = len, normal[3];
+    unsigned int poly = 0;
+    // Both paths retain the collision grid and dynamic block acceleration.
+    // Lighting treats actual opaque faces as two-sided blockers.
+    if (RayStatic(from, dir, len, true, &best, normal, &poly, &world)) return true;
+    return RayDynamic(from, dir, true, &best, normal, &world);
+}
+
+void CLTWorldCollide::GatherShadowReceivers(const CLTWorld& world, unsigned int hitPoly,
+                                            const float* centre, const float* normal,
+                                            float radius, std::vector<float>& out) const
+{
+    out.clear();
+    using namespace LTCharacterShadow;
+    if (!m_bBuilt || !Finite3(centre) || !Finite3(normal) ||
+        normal[1] < 0.45f || !(radius>0 && radius<=80)) return;
+    unsigned model, poly;
+    if (!LTWorldPolyDecode(hitPoly,&model,&poly) || !LightBlocker(world,hitPoly)) return;
+    const auto& models=world.GetModels();
+    if (model>=models.size()) return;
+    const auto& M=models[model];
+    // Main physics/render BSP only: moving objects and terrain brushes have
+    // separate draw transforms and cannot safely use this static overlay.
+    if (!(M.m_nInfoFlags & (1u<<2))) return;
+    auto receiver=[&](unsigned id) {
+        unsigned m,q;
+        if (!LTWorldPolyDecode(id,&m,&q) || m!=model ||
+            !LightBlocker(world,id)) return false;
+        const auto& sf=M.m_Surfaces[M.m_Polys[q].m_nSurface];
+        return !(sf.m_nFlags & (1u<<5)) && sf.m_nPlane<M.m_Planes.size() &&
+               M.m_Planes[sf.m_nPlane].m_Normal[1]>=0.45f;
+    };
+    if (!receiver(hitPoly)) return;
+    const float dy=radius*(std::fabs(normal[0])+std::fabs(normal[2]))/normal[1]+1.0f;
+    const float lo[3]={centre[0]-radius,centre[1]-dy,centre[2]-radius};
+    const float hi[3]={centre[0]+radius,centre[1]+dy,centre[2]+radius};
+    std::vector<int> candidates;
+    Gather(lo,hi,candidates);
+    std::sort(candidates.begin(),candidates.end());
+    candidates.erase(std::unique(candidates.begin(),candidates.end()),candidates.end());
+    // Fail open rather than emit partial geometry in pathological cells.
+    if (candidates.size()>4096) return;
+    for(int idx:candidates) {
+        if (idx<0 || (size_t)idx>=m_TriPoly.size() || TriOff((size_t)idx) ||
+            !receiver(m_TriPoly[idx])) continue;
+        const float* tri=&m_Tris[(size_t)idx*9];
+        bool same=true;
+        for(int v=0;v<3;++v) {
+            const float* p=tri+3*v;
+            float plane=0;
+            for(int k=0;k<3;++k) plane+=(p[k]-centre[k])*normal[k];
+            if (std::fabs(plane)>0.15f) {same=false;break;}
+        }
+        if (!same) continue;
+        bool overlaps=true;
+        for(int k:{0,2}) {
+            if (std::max({tri[k],tri[k+3],tri[k+6]})<lo[k] ||
+                std::min({tri[k],tri[k+3],tri[k+6]})>hi[k]) overlaps=false;
+        }
+        if (!overlaps) continue;
+        if (out.size()/9>=MaxReceiverTris) {out.clear();return;}
+        out.insert(out.end(),tri,tri+9);
+    }
 }
 
 void CLTWorldCollide::SetDynamic(const std::vector<float>& tris)
@@ -1152,4 +1254,9 @@ void LTWorldCollide_Reset()
 bool LTWorldCollide_Ready()
 {
     return g_pBuiltFor != 0 && g_Shared.Triangles() > 0;
+}
+
+bool LTWorldCollide_ReadyFor(const CLTWorld* world)
+{
+    return world && g_pBuiltFor == world && LTWorldCollide_Ready();
 }

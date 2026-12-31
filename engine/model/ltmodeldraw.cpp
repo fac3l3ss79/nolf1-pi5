@@ -1136,6 +1136,13 @@ LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
                       const LTModelChrome* pChrome)
 {
     const bool bMirror = (nMirrorModel < 0) ? MirrorX() : (nMirrorModel != 0);
+    const bool vertexLights = pLighting && pLighting->m_nVertexLights > 0 &&
+                              pLighting->m_VertexBlend > 0.0f;
+    const bool traceVertex = vertexLights && pLighting->m_bVertexTrace;
+    float minScale[LTModelLighting::kMaxLights], maxScale[LTModelLighting::kMaxLights] = {};
+    unsigned int samples[LTModelLighting::kMaxLights] = {};
+    if (traceVertex)
+        std::fill_n(minScale, LTModelLighting::kMaxLights, 1.0f);
 
     // Chrome in software: the same target with the chrome map on (5en).
     LT3DTarget tChrome;
@@ -1325,12 +1332,34 @@ LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
                 if (nl > 1e-6f) { n[0] /= nl; n[1] /= nl; n[2] /= nl; }
                 float c[3] = { pLighting->m_Ambient[0], pLighting->m_Ambient[1],
                                pLighting->m_Ambient[2] };
+                // pPos is already skinned and mirrored, exactly like the
+                // position used for ObjMVP. Use the same scaled placement
+                // as the posed-distance probe, not the normal matrix.
+                float world[4];
+                if (vertexLights)
+                    LT3D::TransformPoint(pLighting->m_VertexWorld, pPos, world);
                 for (int li = 0; li < pLighting->m_nLights; ++li)
                 {
                     const float* L = pLighting->m_Dir[li];
                     const float dd = -(n[0]*L[0] + n[1]*L[1] + n[2]*L[2]);
-                    if (dd <= 0.0f) continue;
-                    for (int k = 0; k < 3; ++k) c[k] += pLighting->m_Color[li][k] * dd;
+                    if (vertexLights && pLighting->m_Vertex[li].invRadius2 > 0.0f)
+                    {
+                        const auto& local = pLighting->m_Vertex[li];
+                        const float scale = LTModelVertexLight::Scale(
+                            local, world, pLighting->m_VertexBlend);
+                        LTModelVertexLight::Add(c, local, pLighting->m_Color[li], dd, scale);
+                        if (traceVertex)
+                        {
+                            minScale[li] = std::min(minScale[li], scale);
+                            maxScale[li] = std::max(maxScale[li], scale);
+                            ++samples[li];
+                        }
+                    }
+                    else
+                    {
+                        if (dd <= 0.0f) continue;
+                        for (int k = 0; k < 3; ++k) c[k] += pLighting->m_Color[li][k] * dd;
+                    }
                 }
                 for (int k = 0; k < 3; ++k) if (c[k] > 1.0f) c[k] = 1.0f;
                 vc.m_RGB[0] = c[0]; vc.m_RGB[1] = c[1]; vc.m_RGB[2] = c[2];
@@ -1492,6 +1521,20 @@ LTModelDrawStats Draw(const LT3DTarget& target, const CLTABCModel& model,
         }
     }
 
+    if (traceVertex)
+    {
+        for (int li = 0; li < pLighting->m_nLights; ++li)
+        {
+            if (!samples[li]) continue;
+            const auto& point = pLighting->m_Vertex[li];
+            printf("[MODELVERTEX] slot=%d referenceAtt=%.4f radius=%.1f "
+                   "light=(%.1f %.1f %.1f) samples=%u scale=%.4f..%.4f\n",
+                   li, 1.0f / point.invReferenceAtt, std::sqrt(1.0f / point.invRadius2),
+                   point.pos[0], point.pos[1], point.pos[2],
+                   samples[li], minScale[li], maxScale[li]);
+        }
+        fflush(stdout);
+    }
     return st;
 }
 

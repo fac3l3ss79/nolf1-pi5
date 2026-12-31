@@ -23,7 +23,9 @@
 // For LTWorldMirror() -- ONE decision about whether the scene is mirrored,
 // shared by the world renderer and the menu. See ltworldrender.h.
 #include "ltworldrender.h"
+#include "ltlightcalibration.h"
 #include "ltworldcollide.h"
+#include "ltconsole.h"
 #include "ltserverphysics.h"
 #include "ltserverbrush.h"
 #include "ltclock.h"
@@ -2887,6 +2889,12 @@ void LTScene_SetFlashlightFootprint(void* light, const LTFlashFootprint& footpri
     if (p && p->m_nType == OT_LIGHT) p->m_FlashFootprint = footprint;
 }
 
+void LTScene_SetBeamImpact(void* light, const LTBeamFidelity::Impact& impact)
+{
+    LTSceneObject* p = Obj((HLOCALOBJ)light);
+    if (p && p->m_nType == OT_LIGHT) p->m_BeamImpact = impact;
+}
+
 void LTScene_SetPlayerFlashSoftFalloff(void* light, bool enabled)
 {
     LTSceneObject* p = Obj((HLOCALOBJ)light);
@@ -3954,6 +3962,7 @@ public:
         out.m_bSoftFalloff = p->m_bSoftFalloff;
         out.m_Flags = p->m_Flags;
         out.m_FlashFootprint = p->m_FlashFootprint;
+        out.m_BeamImpact = p->m_BeamImpact;
         return true;
     }
     mutable std::vector<LTDynamicParticle> m_PartScratch;
@@ -4128,6 +4137,7 @@ public:
             out.m_nBlendOp = (p->m_Flags2 & FLAG2_ADDITIVE) ? 1 : ((p->m_Flags2 & FLAG2_MULTIPLY) ? 2 : 0);
         }
         out.m_bNoLight = (p->m_Flags & FLAG_NOLIGHT) != 0;
+        out.m_bDynamicDirLight = (p->m_Flags2 & FLAG2_DYNAMICDIRLIGHT) != 0;
         out.m_bChrome  = (p->m_Flags & FLAG_ENVIRONMENTMAP) != 0;      // 5en
         for (int k = 0; k < 3; ++k) out.m_Colour[k] = p->m_Color[k];
         // The game's model hook is asked about this object by its own handle (5fm).
@@ -4239,6 +4249,38 @@ static LTRESULT SC_RenderCamera(HLOCALOBJ hCamera)
         }
         return LT_ERROR;
     }
+
+    // Stage 11: use the same live controls in gameplay and cinematics.
+    if (LTLightCalibration::Enabled())
+    {
+        CLTConsole* console = LTGetConsole();
+        auto cvString = [console](const char* name) -> const char* {
+            const LTConsoleVar* v = console ? console->Find(name) : nullptr;
+            return v ? console->GetString(v) : nullptr;
+        };
+        pWorld->ApplyLightingCalibration(cvString("LightSaturate"),
+                                         cvString("Saturate"), cvString("ModelAdd"));
+    }
+
+    // Stage 8: sample the game's live renderer cvars, not just startup cfg.
+    // In particular, cinematics temporarily set MaxModelShadows to zero.
+    LTCharacterShadow::Settings shadows;
+    shadows.enabled = LTCharacterShadow::Enabled();
+    if (shadows.enabled)
+    {
+        auto cv = [](const char* name, float fallback) {
+            CLTConsole* console = LTGetConsole();
+            const LTConsoleVar* v = console ? console->Find(name) : nullptr;
+            const float value = v && v->m_bHasFloat ? console->GetFloat(v) : fallback;
+            return std::isfinite(value) ? value : fallback;
+        };
+        shadows.draw = cv("DrawShadows", 1.0f) > 0.0f;
+        shadows.maxModelShadows = cv("MaxModelShadows", 1.0f);
+        shadows.projected = cv("ModelShadowProj", 0.0f) != 0.0f;
+        shadows.alpha = cv("ModelShadowAlpha", 230.0f);
+        shadows.offset = cv("ModelShadowOffset", 0.05f);
+    }
+    pWorld->SetCharacterShadowSettings(shadows);
 
     CLTNullRender* pR = LTGetNullRender();
     LT2DSurf dest = pR->GetView(pR->GetScreenSurface());

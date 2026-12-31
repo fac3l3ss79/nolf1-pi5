@@ -12,6 +12,7 @@
 
 #include "ltworld.h"
 #include "ltfilemgr.h"
+#include "ltlightgridprobe.h"
 
 #include <cstdio>
 #include <cstring>
@@ -20,6 +21,78 @@
 
 namespace
 {
+    // Diagnostics are opt-in and run only while reading an existing world.
+    bool LightGridTrace()
+    {
+        const char* v = getenv("LT_LIGHTGRIDTRACE");
+        return v && strcmp(v, "1") == 0;
+    }
+
+    // Report boundaries and a small header preview. Check a bounded prefix
+    // for the later-engine grid layout without interpreting v66 as v85.
+    void TraceGridRegion(const unsigned char* p, unsigned int size,
+                         const char* label, unsigned int begin, unsigned int end)
+    {
+        if (!LightGridTrace()) return;
+        if (begin > end || end > size)
+        {
+            printf("[LIGHTGRID] %s invalid range %u..%u (size=%u)\n",
+                   label, begin, end, size);
+            return;
+        }
+        const unsigned int bytes = end - begin;
+        printf("[LIGHTGRID] %s begin=%u end=%u bytes=%u\n", label, begin, end, bytes);
+        if (!bytes) return;
+        printf("[LIGHTGRID] %s header_words:", label);
+        for (unsigned int i = 0; i + 4 <= std::min(bytes, 64u); i += 4)
+            printf(" %08x", (unsigned int)LTLightGridProbe::Word(p + begin + i));
+        printf("\n");
+        if (bytes >= 36)
+        {
+            printf("[LIGHTGRID] %s header_as_floats:", label);
+            for (unsigned int i = 0; i < 36; i += 4)
+                printf(" %.6g", LTLightGridProbe::Float(p + begin + i));
+            printf("\n");
+        }
+
+        unsigned int plausible = 0, fits = 0, budgetSkipped = 0;
+        size_t runBudget = 32u * 1024u * 1024u;
+        // Byte-aligned candidates in the first 256 bytes only. Do not scan
+        // polygons or texture data, allocate a grid, or modify any asset.
+        for (unsigned int i = 0; i < 256 && i + 36 <= bytes; ++i)
+        {
+            const unsigned char* q = p + begin + i;
+            const size_t available = bytes - i;
+            LTLightGridProbe::GridHeader h;
+            if (!LTLightGridProbe::Header(q, available, h)) continue;
+            bool rle = false;
+            if (available >= 40 && h.bytes <= available - 40 && h.bytes != 0)
+            {
+                if (h.bytes <= runBudget)
+                {
+                    runBudget -= h.bytes;
+                    rle = LTLightGridProbe::MatchesRGBRuns(q + 40, h.bytes, h.cells, h.dims[0]);
+                }
+                else ++budgetSkipped;
+            }
+            unsigned int raw = 0;
+            for (unsigned int stride = 2; stride <= 4; ++stride)
+                if (LTLightGridProbe::ExactRaw(h, available, stride)) raw = stride;
+            if (rle || raw) ++fits;
+            // Keep the output small; always report exact structural fits.
+            if (plausible++ >= 8 && !rle && !raw) continue;
+            printf("[LIGHTGRID] %s candidate offset=%u origin=(%.2f %.2f %.2f) "
+                   "spacing=(%.2f %.2f %.2f) dims=(%u %u %u) cells=%zu length_word=%u "
+                   "rgb8_rle=%d raw_stride=%u remaining=%zu\n",
+                   label, begin+i, h.origin[0], h.origin[1], h.origin[2],
+                   h.step[0], h.step[1], h.step[2], h.dims[0], h.dims[1], h.dims[2],
+                   h.cells, h.bytes, int(rle), raw,
+                   rle ? available - 40 - h.bytes : (raw ? 0u : available - 36));
+        }
+        printf("[LIGHTGRID] %s candidate_summary plausible=%u structural_fits=%u "
+               "budget_skipped=%u (hypotheses only)\n", label, plausible, fits, budgetSkipped);
+    }
+
     // ⚠️ v66: version + TWO positions + 8 words. v85 has four more positions;
     // using its layout starts the info string 16 bytes late.
     const unsigned int kInfoLenOffset = 44;
@@ -644,6 +717,12 @@ void CLTWorld::ParseBody(const unsigned char* p, LTWorldModelHeader& m)
     // index addressing a real point). A misparse that left the tail short would
     // have had to consume the missing bytes as geometry, and geometry made of
     // the wrong bytes does not have unit normals.
+    // Only the two principal BSPs: the many movable model sections are not
+    // a global grid. This reports the known section boundary separately.
+    if (LightGridTrace() &&
+        (strcasecmp(m.m_sName.c_str(), "PhysicsBSP") == 0 ||
+         strcasecmp(m.m_sName.c_str(), "VisBSP") == 0))
+        TraceGridRegion(p, m.m_nBodyEnd, m.m_sName.c_str(), r.Tell(), m.m_nBodyEnd);
     if (nTailHave >= 36)
     {
         for (int k = 0; k < 3; ++k) m.m_SectionGrid[k]   = (int)r.U32();
@@ -891,6 +970,16 @@ bool CLTWorld::Load(const void* pData, unsigned int nSize)
     m_sInfo = r.Str32();
     if (r.Bad()) return Fail("truncated world header");
 
+    if (LightGridTrace())
+    {
+        const char* res = strstr(m_sInfo.c_str(), "LightTableRes");
+        float spacing = 0.0f;
+        const bool hasRes = res && sscanf(res + 13, "%f", &spacing) == 1;
+        printf("[LIGHTGRID] version=%u file_bytes=%u object_begin=%u "
+               "animation_begin=%u info_end=%u LightTableRes=%g present=%d\n",
+               m_nVersion, nSize, m_nObjectDataPos, m_nBlindObjectDataPos,
+               r.Tell(), spacing, int(hasRes));
+    }
     // ⚠️ Best-effort and NON-FATAL. The object list is what the game needs
     // first and it is fully understood; the geometry is only partly read, so a
     // world whose geometry this cannot follow must still load its objects.
@@ -1007,9 +1096,23 @@ bool CLTWorld::Load(const void* pData, unsigned int nSize)
         }
     }
 
+    if (LightGridTrace())
+    {
+        printf("[LIGHTGRID] extents_min=(%.3f %.3f %.3f) extents_max=(%.3f %.3f %.3f) "
+               "lightmap_texel_spacing=%g objects_end=%u geometry_complete=%d\n",
+               m_Info.m_ExtentsMin[0], m_Info.m_ExtentsMin[1], m_Info.m_ExtentsMin[2],
+               m_Info.m_ExtentsMax[0], m_Info.m_ExtentsMax[1], m_Info.m_ExtentsMax[2],
+               m_Info.m_fLMGridSize, o.Tell(), int(m_bModelsComplete));
+        if (m_nBlindObjectDataPos)
+            TraceGridRegion(p, nSize, "between_objects_and_animations",
+                            o.Tell(), m_nBlindObjectDataPos);
+    }
     // ⚠️ Best-effort, like the geometry: a world whose lightmaps cannot be
     // read keeps its vertex light and still loads (GetLightMapError says why).
     ReadLightMaps(p, nSize);
+    if (LightGridTrace() && !m_sLMError.empty())
+        printf("[LIGHTGRID] lightmap decode status=%s; no confirmed animation end\n",
+               m_sLMError.c_str());
 
     m_bLoaded = true;
     return true;
@@ -1044,6 +1147,8 @@ bool CLTWorld::LoadThroughFileMgr(CLTFileMgr* pFileMgr, const char* pName)
     pStream->Release();
 
     if (!bRead) return Fail("could not read the world out of its archive");
+    if (LightGridTrace())
+        printf("[LIGHTGRID] archive_world=%s\n", pName);
     return Load(&buf[0], (unsigned int)nLen);
 }
 
@@ -1233,6 +1338,14 @@ void CLTWorld::ReadLightMaps(const unsigned char* p, unsigned int nSize)
                 if (polys[i] && la.m_First[i] >= 0) polys[i]->m_nLMTexel = la.m_First[i];
         }
         if (sAnimError.empty()) anims.push_back(la);
+    }
+    if (LightGridTrace())
+    {
+        const bool complete = sAnimError.empty() && !r.Bad() && anims.size() == nAnims;
+        printf("[LIGHTGRID] animations_read=%zu declared=%u complete=%d cursor=%u\n",
+               anims.size(), nAnims, int(complete), r.Tell());
+        if (complete)
+            TraceGridRegion(p, nSize, "after_animations", r.Tell(), nSize);
     }
     if (!sAnimError.empty())
     {

@@ -7198,6 +7198,10 @@ namespace
             out.m_bCharacterLight = ClassIsA(p->m_pClass, "CCharacter") ||
                                     ClassIsA(p->m_pClass, "Body") ||
                                     ClassIsA(p->m_pClass, "CHHWeaponModel");
+            out.m_bCharacterShadow = ClassIsA(p->m_pClass, "CCharacter") ||
+                                     ClassIsA(p->m_pClass, "Body");
+            if (out.m_bCharacterShadow)
+                for (int k = 0; k < 3; ++k) out.m_ShadowHalf[k] = p->m_Dims[k];
             out.m_nObjFlags = p->m_Flags;
             out.m_hHookObj  = LTWorld_ModelHookInstalled() ? LTReplicate_Ensure((void*)p) : 0;
 

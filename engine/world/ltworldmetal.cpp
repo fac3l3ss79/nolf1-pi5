@@ -1303,6 +1303,19 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     {
         if (!s_bGpuSkin || !LTMetal_SkinningAvailable() || LTModelDraw::CpuOnlyInstrument())
             return false;
+        // Stage 4 uses the shared CPU vertex shader for these affected models
+        // only. Other models retain GPU skinning. The native GPU skin shaders
+        // do not yet carry per-light positions/converted ambient metadata.
+        if (pLight && pLight->m_nVertexLights > 0)
+        {
+            static const bool said = []() {
+                printf("[MODELVERTEX] per-vertex point lighting uses CPU skin/lighting for affected models\n");
+                fflush(stdout);
+                return true;
+            }();
+            (void)said;
+            return false;
+        }
         // GPU mesh indices are cached in file order. Use the already posed
         // CPU triangle path for small source-over meshes only; all ordinary
         // opaque models and additive effects keep their original GPU path.
@@ -1635,6 +1648,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     };
 
     drawObjectPass(false);
+    std::vector<LTCharacterShadow::Caster> shadowCasters;
     pt.Mark(CPassTimer::kObjects);
 
     // ---- pass 3b: GAME-SPAWNED objects -- characters, their attachments --- //
@@ -1656,6 +1670,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             DynamicDraw dd;
             pt.SubBegin();
             if (!PrepareDynamic(d, MVP, dd)) continue;
+            QueueCharacterShadow(d, dd, shadowCasters);
             CachedModel* pM = dd.m_pModel;
             ensureSkins(pM);
             pt.SubEnd(CPassTimer::kDynPrep);
@@ -1730,6 +1745,16 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             ++st.m_nDynamic;
         }
     }
+    // Opaque world and actors have populated depth; transparent surfaces
+    // and REALLYCLOSE models have not been drawn yet.
+    if (!shadowCasters.empty())
+    {
+        batch.SetMVP(MVP);
+        DrawCharacterShadows(dummy, MVP, pEye3, shadowCasters, st, &batch);
+        batch.Flush(m_MetalTex);
+    }
+    else
+        DrawCharacterShadows(dummy, MVP, pEye3, shadowCasters, st, &batch);
     m_nLastMetalDynamic = (unsigned)st.m_nDynamic;
     pt.Mark(CPassTimer::kDynamic);
 
@@ -2050,7 +2075,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         auto drawClose = [&](const LTDynamicModel& d)
         {
             DynamicDraw dd;
-            if (!PrepareDynamic(d, MVPC, dd)) return;
+            if (!PrepareDynamic(d, MVPC, dd, pEye3)) return;
             if (!bCleared) { batch.Flush(m_MetalTex); LTMetal_ClearDepth(); bCleared = true; }
             CachedModel* pM = dd.m_pModel;
             ensureSkins(pM);

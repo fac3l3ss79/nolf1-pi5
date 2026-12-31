@@ -138,7 +138,14 @@ float flashWeight(int i,vec3 d){
     float radius=mix(shape.y,shape.z,min(1.0,t/shape.x));
     float radial2=max(0.0,dot(d,d)-axial*axial);
     float edge=max(0.0,1.0-radial2/(radius*radius));
-    return edge*edge*(3.0-2.0*edge);
+    float weight=edge*edge*(3.0-2.0*edge);
+    if(shape.w>0.5){
+        float nearSpan=min(shape.y,shape.x*0.25);
+        float a=min(1.0,t/nearSpan);
+        float b=clamp((shape.x+shape.z-t)/(shape.z*0.45),0.0,1.0);
+        weight*=a*a*(3.0-2.0*a)*b*b*(3.0-2.0*b);
+    }
+    return weight;
 }
 uniform vec4 dynPos[32],dynColor[32];
 // Integral of the clamped linear density profile, relative to minY.
@@ -231,17 +238,23 @@ layout(location=0) in vec3 pos;
 layout(location=1) in vec2 uv;
 layout(location=2) in vec4 rgba;
 uniform mat4 mvp;
+uniform highp int colorOp;
 out vec2 vUV;
 out vec4 vColor;
 void main(){ vec4 p=mvp*vec4(pos,1.0);
-gl_Position=vec4(p.xy,2.0*p.z-p.w,p.w); vUV=uv;vColor=rgba; }
+gl_Position=vec4(p.xy,2.0*p.z-p.w,p.w); vUV=uv;vColor=rgba;
+    // Private additive op: axial alpha is a projected coordinate.
+    // Preweight by clip.w before clipping; fragment undoes perspective.
+    if(colorOp==4099 || colorOp==4100) vColor.a*=p.w;
+}
 )GLSL";
 static const char* kCanvasF=R"GLSL(#version 310 es
 precision highp float;
 in vec2 vUV;
 in vec4 vColor;
 uniform sampler2D baseTex;
-uniform int colorOp,alphaOp;
+uniform highp int colorOp;
+uniform int alphaOp;
 out vec4 color;
 vec4 op(int o,vec4 t,vec4 d){
     if(o==1)return t; if(o==2)return d; if(o==4)return t+d;
@@ -252,17 +265,25 @@ void main(){
     // Private player-flashlight operation (kLTFlashGradientColorOp).
     // Both varying coordinates are physical distances; their ratio keeps
     // the profile symmetric even when the quad's two ends differ in width.
-    if(colorOp==4097){
+    bool softCap=(colorOp==4099 || colorOp==4100);
+    if(colorOp==4097 || colorOp==4098 || softCap){
         float r=abs(vUV.y)/max(vUV.x,0.00001);
         float x=max(0.0,1.0-r*r);
-        float weight=x*x*x;
+        // Stage 10B uses the same squared falloff as the receiving pool.
+        // Keep the cubic radial profile for NPC beams, even with a soft end.
+        float weight=(colorOp==4097 || colorOp==4100) ? x*x*x : x*x;
+        if(softCap){
+            float screenT=vColor.a*gl_FragCoord.w;
+            float u=clamp((1.0-screenT)/0.35,0.0,1.0);
+            weight*=u*u*(3.0-2.0*u);
+        }
         // The scene target is RGBA8. Round the additive contribution
         // spatially, with one stable sub-LSB threshold for all channels.
         // This removes quantization contours without changing average gain.
         float noise=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),
                     vec2(0.06711056,0.00583715))));
         vec3 rgb=floor(clamp(d.rgb*weight,0.0,1.0)*255.0+noise)/255.0;
-        color=vec4(rgb,d.a*weight);
+        color=vec4(rgb,softCap ? 0.0 : d.a*weight);
         return;
     }
     vec4 t=texture(baseTex,vUV);

@@ -3753,12 +3753,10 @@ void CLTWorldScene::ForEachActiveMirror(bool bGlass, const float* MVP, const flo
 //   ObjectLight  always -- it lights nothing else     (M01S01: 29)
 //   DirLight     when `LightObjects` is set; a spot   (M01S01: 6)
 //
-// ⚠️ NOT YET: `StaticSunLight` (needs a sky-visibility ray, as the donor casts)
-// and the world's LIGHT TABLE -- the per-cell ambient `LightTableRes` refers
-// to, which v66 stores somewhere this port does not read. The world's single
-// `AmbientLight` stands in for it. Use the nearby baked floor lightmap as a
-// conservative local ambient fallback for characters, described below. It
-// is not a decoder for the original light table or a direct sunlight solver.
+// The Stage 5 runtime RGB grid uses the authored fast-light flags and
+// raw point contributions. The experimental model sunlight path below
+// samples authored StaticSunLight only when the model has an unblocked
+// ray to a sky polygon. Its strength/split is a conservative approximation.
 namespace
 {
     float g_ModelAdd[3] = { 50.0f, 50.0f, 50.0f };      // shipped autoexec.cfg
@@ -3874,6 +3872,40 @@ void CLTWorldScene::SetDynLightConsts(float fLightSaturate, bool bSaturate)
     g_fDynScale = bSaturate ? 2.0f : 1.0f;
 }
 
+
+void CLTWorldScene::ApplyLightingCalibration(const char* lightSaturate,
+                                              const char* saturate, const char* modelAdd)
+{
+    if (!LTLightCalibration::Enabled()) return;
+    float sat = g_fDynSat, mode = g_fDynScale == 2.0f ? 1.0f : 0.0f;
+    float rgb[3] = {g_ModelAdd[0], g_ModelAdd[1], g_ModelAdd[2]};
+    LTLightCalibration::ReadFloat(lightSaturate, sat);
+    LTLightCalibration::ReadFloat(saturate, mode);
+    LTLightCalibration::ReadRGB(modelAdd, rgb);
+    // Invalid/missing values leave the last valid settings unchanged.
+    sat = std::max(0.0f, sat);
+    mode = mode != 0.0f ? 2.0f : 1.0f;
+    for (int k = 0; k < 3; ++k)
+        rgb[k] = std::clamp(rgb[k], 0.0f, 250.0f);
+    const bool changed = sat != g_fDynSat || mode != g_fDynScale ||
+        rgb[0] != g_ModelAdd[0] || rgb[1] != g_ModelAdd[1] || rgb[2] != g_ModelAdd[2];
+    if (changed)
+    {
+        SetDynLightConsts(sat, mode == 2.0f);
+        SetModelAdd(rgb);
+    }
+    static bool first = true;
+    if (LTLightCalibration::Trace() && (first || changed))
+    {
+        std::printf("[LIGHTCAL] LightSaturate=%.3f Saturate=%d lightmapScale=%.3f "
+                    "ModelAdd=%.1f %.1f %.1f invCap=%.3f bakedFill=%.3f\n",
+                    g_fDynSat, g_fDynScale == 2.0f ? 1 : 0, LTLightMapScale(),
+                    g_ModelAdd[0], g_ModelAdd[1], g_ModelAdd[2],
+                    LTLightCalibration::HighlightInvCap(), LTModelLightFill::Strength());
+        std::fflush(stdout);
+    }
+    first = false;
+}
 
 // ---- THE LIGHT ANIMATIONS -- d3d.ren's rule (HANDOVER 5fe) ---------------- //
 //
@@ -4201,6 +4233,16 @@ void CLTWorldScene::UpdateLightAnims()
 
 void CLTWorldScene::GatherDynLights(const ILTWorldDynamicObjects* pDyn, const float* pEye3)
 {
+    // One shared budget per rendered frame in either backend, including
+    // extra draw passes. Trace the preceding frame at a bounded rate.
+    if (LTModelLocalOcclusion::Enabled())
+    {
+        if (LTModelLocalOcclusion::Trace() && (m_LocalOcclusionFrames++ % 60 == 0))
+            printf("[MODELOCC] previous frame tested=%u blocked=%u budgetSkipped=%u (cap=%u)\n",
+                   m_LocalOcclusionBudget.tested, m_LocalOcclusionBudget.blocked,
+                   m_LocalOcclusionBudget.skipped, LTModelLocalOcclusion::kMaxPerFrame);
+        m_LocalOcclusionBudget = {};
+    }
     m_FrameLights.clear();
     if (!pDyn || DynLightsOff()) return;
     const unsigned int n = pDyn->LightCount();
@@ -4303,6 +4345,187 @@ void CLTWorldScene::SetModelAdd(const float* pRGB255)
     }
 }
 
+namespace
+{
+    // ObjectLight has no LightObjects property; omitted booleans use SDK defaults.
+    bool GridLight(const LTWorldObject& o)
+    {
+        const auto& t = o.m_sType;
+        if (t != "Light" && t != "ObjectLight" && t != "DirLight") return false;
+        const auto* lights = o.Find("LightObjects");
+        const auto* fast = o.Find("FastLightObjects");
+        return (!lights || lights->m_bBool) && (!fast || fast->m_bBool);
+    }
+}
+
+void CLTWorldScene::BuildModelAmbientGrid()
+{
+    m_ModelAmbientGrid.Clear();
+    if (!LTModelAmbientGrid::Enabled()) return;
+    const auto& wi = m_World.GetWorldInfo();
+    const float step = LTModelAmbientGrid::Spacing(m_World.GetInfoString());
+    if (!m_World.HasGeometryInfo() || !m_ModelAmbientGrid.Init(
+        wi.m_ExtentsMin, wi.m_ExtentsMax, step, m_WorldAmbient))
+    {
+        printf("[MODELGRID] invalid/oversized table; using Stage 4 fallback\n");
+        return;
+    }
+    unsigned fastCount = 0, skipped = 0;
+    for (const auto& o : m_World.GetObjects())
+    {
+        if (!GridLight(o)) continue;
+        float pos[3];
+        const auto* radius = o.Find("LightRadius");
+        const auto* color = o.Find(o.m_sType == "DirLight" ? "InnerColor" : "LightColor");
+        // Zero-radius lights have no volume and add nothing.
+        if (radius && radius->m_fReal == 0.f) continue;
+        if (!o.GetPos(pos) || !radius || !(radius->m_fReal > 0.f) || !color)
+        { ++skipped; continue; }
+        if (!m_ModelAmbientGrid.Add(pos, radius->m_fReal, color->m_Vec))
+        {
+            m_ModelAmbientGrid.Clear();
+            printf("[MODELGRID] malformed light or work budget exceeded; using Stage 4 fallback\n");
+            return;
+        }
+        ++fastCount;
+    }
+    // Never suppress the legacy path if authored fast lights could not be read.
+    if (skipped)
+    {
+        m_ModelAmbientGrid.Clear();
+        printf("[MODELGRID] %u incomplete fast lights; using Stage 4 fallback\n", skipped);
+        return;
+    }
+    const auto& size = m_ModelAmbientGrid.Size();
+    printf("[MODELGRID] active step=%.2f dims=%dx%dx%d cells=%zu fast=%u visits=%zu ambient=%.1f %.1f %.1f\n",
+        step, size[0], size[1], size[2], m_ModelAmbientGrid.Count(), fastCount,
+        m_ModelAmbientGrid.Work(), m_WorldAmbient[0], m_WorldAmbient[1], m_WorldAmbient[2]);
+}
+
+void CLTWorldScene::BuildModelSunLights()
+{
+    m_ModelSunLights.clear();
+    m_ModelSunSky.clear();
+    if (!LTModelSunLight::Enabled()) return;
+    unsigned authored=0, rejected=0;
+    for (const auto& o : m_World.GetObjects())
+    {
+        if (o.m_sType != "StaticSunLight") continue;
+        ++authored;
+        const auto* c=o.Find("InnerColor");
+        const auto* b=o.Find("BrightScale");
+        float eul[3];
+        LTModelSunLight::Source source;
+        if (!c || (c->m_nType!=kLTWP_Color && c->m_nType!=kLTWP_Vector) ||
+            (b && b->m_nType!=kLTWP_Real) || !o.GetEuler(eul) ||
+            !LTModelSunLight::Configure(source,eul,c->m_Vec,b ? b->m_fReal : 1.f))
+        {
+            ++rejected;
+            printf("[MODELSUN] rejected authored source %s (invalid colour/rotation or upward-facing)\n",
+                   o.GetName());
+            continue;
+        }
+        printf("[MODELSUN] source=%s incoming=(%.3f %.3f %.3f) rgb=(%.3f %.3f %.3f)\n",
+               o.GetName(),source.dir[0],source.dir[1],source.dir[2],
+               source.rgb[0],source.rgb[1],source.rgb[2]);
+        m_ModelSunLights.push_back(source);
+    }
+    // Process at most four sources; retain the strongest authored ones.
+    std::stable_sort(m_ModelSunLights.begin(),m_ModelSunLights.end(),
+        [](const auto& a,const auto& b) {
+            return a.rgb[0]+a.rgb[1]+a.rgb[2] > b.rgb[0]+b.rgb[1]+b.rgb[2];
+        });
+    if (m_ModelSunLights.size()>LTModelSunLight::kMaxSources)
+        m_ModelSunLights.resize(LTModelSunLight::kMaxSources);
+    if (!m_ModelSunLights.empty())
+    {
+        for (const auto& M : m_World.GetModels())
+        {
+            // The real sky portals are in the main BSP, not in the skybox
+            // model (which can be positioned far outside the playable area).
+            if (!M.m_bBodyParsed || !LTIsMainWorldBSP(M)) continue;
+            for (const auto& po : M.m_Polys)
+            {
+                if (po.m_nSurface>=M.m_Surfaces.size() ||
+                    !(M.m_Surfaces[po.m_nSurface].m_nFlags & kSURF_SKY) ||
+                    po.m_Verts.size()<3) continue;
+                for (size_t j=1;j+1<po.m_Verts.size();++j)
+                {
+                    const size_t idx[3]={po.m_Verts[0].m_nPoint,po.m_Verts[j].m_nPoint,
+                                         po.m_Verts[j+1].m_nPoint};
+                    LTModelSunLight::Triangle tri{};
+                    bool valid=true;
+                    for (int i=0;i<3;++i)
+                    {
+                        if (idx[i]>=M.m_Points.size() ||
+                            !LTModelSunLight::Finite(M.m_Points[idx[i]].m_Pos))
+                        { valid=false; break; }
+                        std::copy_n(M.m_Points[idx[i]].m_Pos,3,tri.data()+3*i);
+                    }
+                    if (!valid) continue;
+                    if (m_ModelSunSky.size()>=LTModelSunLight::kMaxSkyTriangles)
+                    {
+                        m_ModelSunSky.clear();
+                        m_ModelSunLights.clear();
+                        printf("[MODELSUN] sky triangle budget exceeded; disabled for this world\n");
+                        return;
+                    }
+                    m_ModelSunSky.push_back(tri);
+                }
+            }
+        }
+    }
+    printf("[MODELSUN] authored=%u rejected=%u active=%zu skyTriangles=%zu strength=%.2f\n",
+           authored,rejected,m_ModelSunLights.size(),m_ModelSunSky.size(),
+           LTModelSunLight::Strength());
+    fflush(stdout);
+}
+
+bool CLTWorldScene::SampleModelSun(const float* p, bool trace,
+                                  LTModelSunLight::Source& source) const
+{
+    if (m_ModelSunLights.empty() || m_ModelSunSky.empty() ||
+        !LTWorldCollide_Ready() || !LTModelSunLight::Finite(p))
+    {
+        if (trace && LTModelSunLight::Enabled())
+            printf("[MODELSUN] unavailable (sources=%zu skyTriangles=%zu collisionReady=%d)\n",
+                   m_ModelSunLights.size(),m_ModelSunSky.size(),int(LTWorldCollide_Ready()));
+        return false;
+    }
+    // Sample at the character centre or at the real player eye for a viewmodel.
+    // Avoid tracing from coincident ground geometry.
+    const float from[3]={p[0],p[1]+2.f,p[2]};
+    for (size_t i=0;i<m_ModelSunLights.size();++i)
+    {
+        const auto& s=m_ModelSunLights[i];
+        float dist, blockFraction=-1.f;
+        unsigned int blockPoly=0;
+        const auto status=LTModelSunLight::Exposure(m_ModelSunSky,s,from,
+            [&](const float* a,const float* b) {
+                float hit[3],normal[3],t;
+                if (!LTGetWorldCollide()->RaySegment(a,b,hit,normal,&t,&blockPoly))
+                    return false;
+                blockFraction=t;
+                return true;
+            },dist);
+        if (trace)
+            printf("[MODELSUN] source=%zu pos=(%.1f %.1f %.1f) skyDist=%.1f result=%s "
+                   "blockPoly=%08x blockFraction=%.3f\n",
+                   i,from[0],from[1],from[2],dist,
+                   status==LTModelSunLight::Visibility::Exposed ? "exposed" :
+                   status==LTModelSunLight::Visibility::Blocked ? "blocked" : "no-sky",
+                   blockPoly,blockFraction);
+        if (status==LTModelSunLight::Visibility::Exposed)
+        {
+            // Only the strongest visible source, avoiding multiple global
+            // sources cumulatively washing out a character.
+            source=s;
+            return true;
+        }
+    }
+    return false;
+}
+
 void CLTWorldScene::BuildModelLights()
 {
     m_ModelLights.clear();
@@ -4316,6 +4539,8 @@ void CLTWorldScene::BuildModelLights()
             sscanf(pA + 12, "%f %f %f", &m_WorldAmbient[0], &m_WorldAmbient[1], &m_WorldAmbient[2]);
     }
 
+    BuildModelAmbientGrid();
+    BuildModelSunLights();
     const std::vector<LTWorldObject>& obj = m_World.GetObjects();
     unsigned nLight = 0, nObjLight = 0, nDir = 0;
     for (size_t i = 0; i < obj.size(); ++i)
@@ -4324,13 +4549,19 @@ void CLTWorldScene::BuildModelLights()
         const bool bLight = (t == "Light"), bObj = (t == "ObjectLight"), bDir = (t == "DirLight");
         if (!bLight && !bObj && !bDir) continue;
 
-        if (bLight || bDir)
+        const LTWorldProperty* pLO = obj[i].Find("LightObjects");
+        if (m_ModelAmbientGrid.Valid())
         {
-            const LTWorldProperty* pLO = obj[i].Find("LightObjects");
-            if (!pLO || !pLO->m_bBool) continue;
+            if (pLO && !pLO->m_bBool) continue;
         }
+        else if ((bLight || bDir) && (!pLO || !pLO->m_bBool)) continue;
 
         ModelLight L;
+        L.m_bGridLight = GridLight(obj[i]);
+        const auto* pClip = obj[i].Find("ClipLight");
+        const bool clip = pClip && pClip->m_bBool;
+        L.m_bClipLight = LTModelLocalOcclusion::StaticClips(
+            bLight || bDir, pClip && pClip->m_nType == kLTWP_Bool ? &clip : nullptr);
         if (!obj[i].GetPos(L.m_Pos)) continue;
         const LTWorldProperty* pR = obj[i].Find("LightRadius");
         L.m_fRadius = pR ? pR->m_fReal : 0.0f;
@@ -4366,22 +4597,61 @@ void CLTWorldScene::BuildModelLights()
 }
 
 // The level has already baked sunlight and other static illumination into
-// its surface lightmaps. Until the v66 ambient grid is decoded, sample the
+// its surface lightmaps. When the experimental RGB grid is inactive, sample the
 // actual ground below the character instead of imposing a global light floor.
 // Only the main-world geometry is eligible: a door, invisible clip brush,
 // glowing surface or moving platform is not an ambient probe.
-bool CLTWorldScene::SampleBakedModelAmbient(const float* p, float* rgb) const
+bool CLTWorldScene::SampleBakedModelAmbient(const float* p, float* rgb, bool bTrace) const
 {
-    const auto& texels = m_World.GetLightMapTexels();
-    if (texels.empty() || !LTWorldCollide_Ready()) return false;
     const float grid = m_World.GetWorldInfo().m_fLMGridSize;
-    if (!std::isfinite(grid) || grid <= 0.0f) return false;
+    if (!std::isfinite(grid) || grid <= 0.0f ||
+        m_World.GetLightMapTexels().empty() || !LTWorldCollide_Ready())
+        return false;
+    for (int k = 0; k < 3; ++k)
+        if (!std::isfinite(p[k])) return false;
     const float from[3] = { p[0], p[1] + 4.0f, p[2] };
     const float to[3] = { p[0], p[1] - 160.0f, p[2] };
-    float hit[3], normal[3], t;
+    float hit[3];
+    if (!SampleModelAmbientRay(from, to, hit, rgb, bTrace)) return false;
+
+    const float spatial = LTModelLightFill::SpatialAmbientBlend();
+    if (spatial > 0.0f)
+    {
+        const float centre[3] = {rgb[0], rgb[1], rgb[2]};
+        using Clock = std::chrono::steady_clock;
+        const auto start = bTrace ? Clock::now() : Clock::time_point{};
+        const auto stats = LTModelLightFill::SampleSpatialAmbient(
+            from, hit, grid, spatial, rgb,
+            [this](const float* a, const float* b, float* h, float* c) {
+                return SampleModelAmbientRay(a, b, h, c, false);
+            });
+        if (bTrace)
+        {
+            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                Clock::now() - start).count();
+            printf("[MODELSPATIAL] blend=%.2f radius=%.1f accepted=%u/%u weight=%.2f "
+                   "centre=(%.3f %.3f %.3f) spatial=(%.3f %.3f %.3f) "
+                   "extra_us=%lld\n", spatial, stats.radius, stats.accepted, stats.tested,
+                   stats.weight, centre[0], centre[1], centre[2],
+                   rgb[0], rgb[1], rgb[2], (long long)us);
+        }
+    }
+    else if (bTrace) printf("[MODELSPATIAL] disabled (centre only)\n");
+    return true;
+}
+
+// The same single bounded ray/lightmap sampler is used at the centre and
+// at each neighbouring point. A rejected ray is not continued through an
+// invisible brush, door, non-floor surface, or missing lightmap.
+bool CLTWorldScene::SampleModelAmbientRay(const float* from, const float* to,
+                                         float* hit, float* rgb, bool bTrace) const
+{
+    const auto& texels = m_World.GetLightMapTexels();
+    const float grid = m_World.GetWorldInfo().m_fLMGridSize;
+    float normal[3], t;
     unsigned int id = 0, m = 0, q = 0;
     if (!LTGetWorldCollide()->RaySegment(from, to, hit, normal, &t, &id) ||
-        normal[1] < 0.35f || !LTWorldPolyDecode(id, &m, &q)) return false;
+        !(normal[1] >= 0.35f) || !LTWorldPolyDecode(id, &m, &q)) return false;
     const auto& models = m_World.GetModels();
     if (m >= models.size() || !LTIsMainWorldBSP(models[m])) return false;
     const auto& M = models[m];
@@ -4397,27 +4667,165 @@ bool CLTWorldScene::SampleBakedModelAmbient(const float* p, float* rgb) const
     for (int a = 0; a < 2; ++a)
         for (int k = 0; k < 3; ++k)
             uv[a] += (hit[k] - po.m_Centre[k]) * po.m_LMAxes[a*3+k] / grid;
-    return LTModelLightFill::SampleRGB555(texels.data() + first, texels.size() - first,
-                                        po.LMWidth(), po.LMHeight(), uv[0], uv[1], rgb);
+    if (!LTModelLightFill::SampleRGB555(texels.data() + first, texels.size() - first,
+                                         po.LMWidth(), po.LMHeight(), uv[0], uv[1], rgb))
+        return false;
+
+    const float base[3] = {rgb[0], rgb[1], rgb[2]};
+    float live[3] = {rgb[0], rgb[1], rgb[2]};
+    const float blend = LTModelLightFill::LiveAmbientBlend();
+    bool sampled = false;
+    // UpdateLightAnims has already written the current composed RGB into
+    // this same CPU atlas, before dynamic model preparation. No GPU readback,
+    // additional visibility ray in this sampler, animation advance or mutation of the base map.
+    if ((blend > 0.0f || bTrace) && !LMAnimOff() && m_nLAComposed != 0 &&
+        m_LMAtlas.m_pRGBA && m_LMAtlas.m_Width > 0 && m_LMAtlas.m_Height > 0 &&
+        m < m_LMAt.size() && q < m_LMAt[m].size())
+    {
+        const unsigned int at = m_LMAt[m][q];
+        if (at != ~0u)
+            sampled = LTModelLightFill::SampleAtlasRGBA(
+                m_LMAtlasRGBA.data(), m_LMAtlasRGBA.size(),
+                (unsigned int)m_LMAtlas.m_Width, (unsigned int)m_LMAtlas.m_Height,
+                (at & 0xFFFFu) + 1, (at >> 16) + 1,
+                po.LMWidth(), po.LMHeight(), uv[0], uv[1], live);
+    }
+    if (sampled && blend > 0.0f)
+        LTModelLightFill::BlendLiveAmbient(rgb, live, blend);
+    if (bTrace)
+        printf("[MODELAMBIENT] poly=%u:%u composed=%u atlas=%d blend=%.2f "
+               "base=(%.3f %.3f %.3f) live=(%.3f %.3f %.3f) effective=(%.3f %.3f %.3f)\n",
+               m, q, m_nLAComposed, int(sampled), blend,
+               base[0], base[1], base[2], live[0], live[1], live[2],
+               rgb[0], rgb[1], rgb[2]);
+    return true;
+}
+
+namespace
+{
+    // Use the nearest actual skinned vertex as a representative distance
+    // for the existing per-model point-light approximation. The conservative
+    // animated box is only a broad phase, never the light sample itself.
+    // No resampling of animation time or node-control callbacks is needed.
+    bool PosedPointLightsEnabled()
+    {
+        static const bool enabled = [] {
+            const char* value = getenv("LT_MODELPOSELIGHT");
+            return !value || strcmp(value, "0") != 0;
+        }();
+        return enabled;
+    }
+
+    // A/B: keep the old static-model falloff for ordinary posed point
+    // lights with LT_MODELPOSELIGHT_WORLD_FALLOFF=0. This intentionally
+    // does not change any static, origin-sampled, or soft/flash light.
+    bool PosedWorldFalloffEnabled()
+    {
+        static const bool enabled = [] {
+            const char* value = getenv("LT_MODELPOSELIGHT_WORLD_FALLOFF");
+            return !value || strcmp(value, "0") != 0;
+        }();
+        return enabled;
+    }
+
+    bool IsPosedPointLight(const LTDynamicLight& light)
+    {
+        return !(light.m_Flags & FLAG_ONLYLIGHTWORLD) &&
+               !light.m_FlashFootprint.active() && !light.m_BeamImpact.active &&
+               std::isfinite(light.m_fRadius) && light.m_fRadius > 0.0f;
+    }
+
+    bool SamplePosedPointLights(const CLTABCModel& model, const LTModelPose& pose,
+                                const float* placement, bool mirror,
+                                const LTModelDraw::VisibilityBox& bounds,
+                                const std::vector<LTDynamicLight>& lights,
+                                std::vector<float>& distances)
+    {
+        distances.assign(lights.size(), -1.0f); // negative = legacy origin sample
+        std::vector<size_t> candidates;
+        for (size_t i = 0; i < lights.size(); ++i)
+        {
+            const auto& light = lights[i];
+            if (!IsPosedPointLight(light)) continue;
+            const float r2 = light.m_fRadius * light.m_fRadius;
+            distances[i] = r2;
+            if (LTModelLightFill::BoxDistanceSquared(light.m_Pos, bounds.min, bounds.max) < r2)
+                candidates.push_back(i);
+        }
+        // Every ordinary light outside the conservative posed box has zero
+        // influence. No vertex work is needed if none intersects the box.
+        if (candidates.empty()) return true;
+
+        bool sampled = false;
+        for (const auto& piece : model.GetPieces())
+        {
+            if (piece.m_Lods.empty()) continue;
+            for (const auto& vertex : piece.m_Lods[0].m_Verts)
+            {
+                float local[3] = {vertex.m_Pos[0], vertex.m_Pos[1], vertex.m_Pos[2]};
+                LTModelDraw::SkinPosition(model, vertex, pose, local);
+                if (mirror) local[0] = -local[0];
+                float world[4];
+                LT3D::TransformPoint(placement, local, world);
+                if (!std::isfinite(world[0]) || !std::isfinite(world[1]) ||
+                    !std::isfinite(world[2])) continue;
+                sampled = true;
+                for (size_t i : candidates)
+                    distances[i] = std::min(distances[i],
+                        LTModelLightFill::DistanceSquared(world, lights[i].m_Pos));
+            }
+        }
+        return sampled;
+    }
 }
 
 void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLighting& out,
-                                         bool bTrace, bool bCharacterFill) const
+                                         bool bTrace, bool bCharacterFill,
+                                         const std::vector<float>* pPosedLightD2,
+                                         const float* pPosedCentre,
+                                         const float* pViewEye,
+                                         const LTModelDraw::VisibilityBox* pBeamBounds) const
 {
+    // Camera-relative weapon placement is already transformed to world space,
+    // but its tiny offset can put an environment probe on the other side of a
+    // wall or change it with pitch. Use the actual eye for sky/grid/floor.
+    // Ordinary static and dynamic point lights retain their existing sample.
+    const float* envPos = pViewEye ? pViewEye : p;
+    const bool environmentFill = bCharacterFill || pViewEye;
+    float gridRGB[3];
+    const bool useGrid = m_ModelAmbientGrid.Sample(envPos, gridRGB);
     for (int k = 0; k < 3; ++k)
-        out.m_Ambient[k] = (m_WorldAmbient[k] + g_ModelAdd[k]) / 255.0f;
+        out.m_Ambient[k] = ((useGrid ? gridRGB[k] : m_WorldAmbient[k]) + g_ModelAdd[k]) / 255.0f;
+    if (bTrace && useGrid)
+        printf("[MODELGRID] sample=(%.1f %.1f %.1f) rgb=(%.2f %.2f %.2f)\n",
+               envPos[0], envPos[1], envPos[2], gridRGB[0], gridRGB[1], gridRGB[2]);
     out.m_nLights = 0;
+    out.m_nVertexLights = 0;
+    out.m_VertexBlend = 0.0f;
+    out.m_bVertexTrace = false;
+    const float vertexBlend = bCharacterFill && pPosedLightD2 ?
+        LTModelLightFill::VertexAttenuationBlend() : 0.0f;
     // Keep the static ambient separate so a muzzle flash or lighter is not
     // subtracted from the local fill. ModelAdd is independent of the level.
     float staticAmbient[3] = {out.m_Ambient[0], out.m_Ambient[1], out.m_Ambient[2]};
 
-    struct Cand { float lum; float dir[3]; float col[3]; const ModelLight* pL; float att; };
+    using DirectionalSource = LTModelLightFill::DirectionalSource;
+    struct Cand {
+        float lum; float dir[3]; float col[3]; const ModelLight* pL; float att;
+        DirectionalSource direction;
+        LTModelVertexLight::Point vertex;
+        bool sun;
+        const float* clipSource;  // null: leave authored/effect lighting alone
+    };
     std::vector<Cand> c;
+    const bool localOcclusion = environmentFill && LTModelLocalOcclusion::Enabled() &&
+                                LTWorldCollide_Ready();
     const bool bQuartic = QuarticFalloff();
 
     for (size_t i = 0; i < m_ModelLights.size(); ++i)
     {
         const ModelLight& L = m_ModelLights[i];
+        if (useGrid && L.m_bGridLight) continue;  // never count the same fast light twice
         float v[3] = { p[0] - L.m_Pos[0], p[1] - L.m_Pos[1], p[2] - L.m_Pos[2] };
         const float d2 = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
         if (d2 >= L.m_fRadius * L.m_fRadius) continue;
@@ -4435,13 +4843,38 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
         }
         if (att <= 0.0f) continue;
 
-        Cand k2;
+        Cand k2{};
         k2.pL = &L; k2.att = att;
+        if (localOcclusion && L.m_bClipLight) k2.clipSource = L.m_Pos;
+        k2.direction = L.m_bSpot ? DirectionalSource::Spot : DirectionalSource::Legacy;
         for (int k = 0; k < 3; ++k) k2.col[k] = L.m_Color[k] * att / 255.0f;
         if (d > 1e-4f) { for (int k = 0; k < 3; ++k) k2.dir[k] = v[k] / d; }
         else           { k2.dir[0] = 0.0f; k2.dir[1] = -1.0f; k2.dir[2] = 0.0f; }
         k2.lum = k2.col[0] + k2.col[1] + k2.col[2];
         c.push_back(k2);
+    }
+
+    // Authored directional sunlight for eligible world characters and
+    // the camera-space weapon/vehicle, only with positive sky visibility.
+    // Point lights and world lightmaps remain unchanged.
+    if (environmentFill && LTModelSunLight::Enabled())
+    {
+        const float strength=LTModelSunLight::Strength();
+        LTModelSunLight::Source sun;
+        if (strength>0.f && SampleModelSun(envPos,bTrace,sun))
+        {
+            Cand k{};
+            k.sun=true;
+            k.att=strength;
+            k.direction=DirectionalSource::Legacy;
+            for (int i=0;i<3;++i)
+            {
+                k.dir[i]=sun.dir[i];
+                k.col[i]=sun.rgb[i]*strength;
+                k.lum+=k.col[i];
+            }
+            c.push_back(k);
+        }
     }
 
     // ⚠️ AND THIS FRAME'S DYNAMIC LIGHTS (5ey) -- the lit lighter on Cate's
@@ -4452,19 +4885,66 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
         const LTDynamicLight& L = m_FrameLights[i];
         if (L.m_Flags & FLAG_ONLYLIGHTWORLD) continue;
         float v[3] = { p[0] - L.m_Pos[0], p[1] - L.m_Pos[1], p[2] - L.m_Pos[2] };
-        const float d2 = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
-        if (d2 >= L.m_fRadius * L.m_fRadius) continue;
-        const float d = sqrtf(d2);
-        float att;
-        if (bQuartic || L.m_bSoftFalloff) { att = 1.0f - d2 / (L.m_fRadius * L.m_fRadius); att *= att; }
-        else            att = 1.0f - d / L.m_fRadius;
+        const float rootD2 = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
+        const bool quartic = bQuartic || L.m_bSoftFalloff;
+        const float rootAtt = LTModelLightFill::RadialAttenuation(rootD2, L.m_fRadius, quartic);
+        const bool posed = pPosedLightD2 && pPosedCentre &&
+                           (*pPosedLightD2)[i] >= 0.0f;
+        const float sampleD2 = posed ? (*pPosedLightD2)[i] : rootD2;
+        const float legacySampleAtt = LTModelLightFill::RadialAttenuation(
+            sampleD2, L.m_fRadius, quartic);
+        // Ordinary dynamic lights use 1-d^2/r^2 in both world renderers.
+        // Do not impose the unrelated static-model quartic approximation
+        // on this posed character. Respect explicit soft falloff and the
+        // flashlight footprint; leave legacy non-posed draws unchanged.
+        const bool worldFalloff = posed && !L.m_bSoftFalloff &&
+            !L.m_FlashFootprint.active() && PosedWorldFalloffEnabled();
+        float att = worldFalloff ? LTModelLightFill::WorldPointAttenuation(
+            sampleD2, L.m_fRadius) : legacySampleAtt;
+        if (bTrace && (rootAtt > 0.0f || att > 0.0f))
+            printf("[MODELPOSELIGHT] light=(%.1f %.1f %.1f) radius=%.1f rootDist=%.2f "
+                   "sample=%s sampleDist=%.2f rootAtt=%.4f usedAtt=%.4f "
+                   "legacySampleAtt=%.4f falloff=%s\n",
+                   L.m_Pos[0], L.m_Pos[1], L.m_Pos[2], L.m_fRadius, sqrtf(rootD2),
+                   posed ? "mesh" : "origin", sqrtf(sampleD2), rootAtt, att,
+                   legacySampleAtt, worldFalloff ? "world" : quartic ? "quartic" : "linear");
+        // Keep a stable direction from the light toward the posed body,
+        // not toward whichever individual vertex happened to be closest.
+        if (posed)
+            for (int k = 0; k < 3; ++k) v[k] = pPosedCentre[k] - L.m_Pos[k];
+        const float d = sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
         if (L.m_FlashFootprint.active())
             att *= LTFlashFootprintWeight(L.m_FlashFootprint, v[0], v[1], v[2]);
+        // Tagged beam hits sample the visible body, not the model pivot.
+        // Leave first-person weapons, ordinary lights and other effects alone.
+        const bool beamImpact = bCharacterFill && L.m_BeamImpact.active;
+        if (beamImpact)
+        {
+            const float previous = att;
+            att = LTBeamFidelity::BodyWeight(p,L.m_Pos,L.m_fRadius,L.m_bSoftFalloff,
+                L.m_FlashFootprint,pBeamBounds ? pBeamBounds->min : nullptr,
+                pBeamBounds ? pBeamBounds->max : nullptr);
+            if (bTrace && (att>0.f || previous>0.f))
+                printf("[BEAM10-MODEL] previous=%.4f body=%.4f bounds=%d\n",
+                       previous,att,int(pBeamBounds!=nullptr));
+        }
         if (att <= 0.0f) continue;
-        Cand k2;
+        Cand k2{};
         k2.pL = 0; k2.att = att;
+        if (localOcclusion && (beamImpact || LTModelLocalOcclusion::DynamicClips(
+                (L.m_Flags & FLAG_CASTSHADOWS) != 0, L.m_bSoftFalloff,
+                L.m_FlashFootprint.active())))
+            k2.clipSource = L.m_Pos;
+        // Only use the proven posed world falloff, not static sources,
+        // legacy centre sampling, soft effects or flashlight footprints.
+        if (!beamImpact && vertexBlend > 0.0f && worldFalloff)
+            LTModelVertexLight::Configure(k2.vertex, L.m_Pos, L.m_fRadius, att);
+        k2.direction = !L.m_bSoftFalloff && !L.m_FlashFootprint.active()
+            ? DirectionalSource::Point : DirectionalSource::Legacy;
         for (int k = 0; k < 3; ++k) k2.col[k] = L.m_Color[k] * att;
-        if (L.m_FlashFootprint.active())
+        if (beamImpact)
+            for (int k = 0; k < 3; ++k) k2.dir[k] = L.m_BeamImpact.axis[k];
+        else if (L.m_FlashFootprint.active())
             for (int k = 0; k < 3; ++k) k2.dir[k] = L.m_FlashFootprint.axis[k];
         else if (d > 1e-4f) { for (int k = 0; k < 3; ++k) k2.dir[k] = v[k] / d; }
         else           { k2.dir[0] = 0.0f; k2.dir[1] = -1.0f; k2.dir[2] = 0.0f; }
@@ -4479,31 +4959,104 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
             if (c[j].lum > c[i].lum) { Cand t2 = c[i]; c[i] = c[j]; c[j] = t2; }
 
     const float fAmb = ConvertToAmbient();
+    const float directional = bCharacterFill ? LTModelLightFill::DirectionalStrength() : 0.0f;
+    unsigned modelTests = 0;
     for (size_t i = 0; i < c.size() && out.m_nLights < LTModelDraw::LTModelLighting::kMaxLights; ++i)
     {
+        // After sorting: spend rays only on lights that could be selected.
+        // Never clip the reconstructed grid, sunlight, unflagged dynamic
+        // effects or baked ambient. Trace from the real camera for viewmodels;
+        // ordinary character visibility samples the stable model origin.
+        if (c[i].clipSource && c[i].lum > 0.f)
+        {
+            float from[3], to[3];
+            if (LTModelLocalOcclusion::Segment(envPos, c[i].clipSource, from, to) &&
+                m_LocalOcclusionBudget.Take(modelTests))
+            {
+                const bool blocked = LTGetWorldCollide()->RayLightBlocked(m_World, from, to);
+                if (bTrace)
+                    printf("[MODELOCC] %s source=(%.1f %.1f %.1f) result=%s\n",
+                           c[i].pL ? c[i].pL->m_sName.c_str() : "(dynamic)",
+                           c[i].clipSource[0], c[i].clipSource[1], c[i].clipSource[2],
+                           blocked ? "blocked" : "visible");
+                if (blocked)
+                {
+                    ++m_LocalOcclusionBudget.blocked;
+                    continue;  // reject both the direct and ambient share of this candidate
+                }
+            }
+        }
+        const float fLightAmb = c[i].sun ? LTModelSunLight::kAmbientFraction :
+            LTModelLightFill::DirectionalAmbientFraction(fAmb, directional, c[i].direction);
+        auto& local = out.m_Vertex[out.m_nLights];
+        local = c[i].vertex;
+        if (local.invRadius2 > 0.0f)
+            ++out.m_nVertexLights;
         for (int k = 0; k < 3; ++k)
         {
-            out.m_Ambient[k] += c[i].col[k] * fAmb;
-            if (c[i].pL) staticAmbient[k] += c[i].col[k] * fAmb;
+            out.m_Ambient[k] += c[i].col[k] * fLightAmb;
+            // Keep the Stage 1 fill calculation on the legacy static
+            // budget. Otherwise the deficit compensation would put the
+            // redistributed spot energy straight back into the ambient,
+            // increasing peak brightness and defeating directional shading.
+            if (c[i].sun) staticAmbient[k] += c[i].col[k] * fLightAmb;
+            else if (c[i].pL) staticAmbient[k] += c[i].col[k] * fAmb;
+            local.ambient[k] = c[i].col[k] * fLightAmb;
             out.m_Dir[out.m_nLights][k]   = c[i].dir[k];
-            out.m_Color[out.m_nLights][k] = c[i].col[k] * (1.0f - fAmb);
+            out.m_Color[out.m_nLights][k] = c[i].col[k] * (1.0f - fLightAmb);
         }
+        if (bTrace)
+        {
+            const char* type = c[i].direction == DirectionalSource::Point ? "point" :
+                               c[i].direction == DirectionalSource::Spot ? "spot" : "legacy";
+            printf("[MODELDIRECTIONAL] %s type=%s strength=%.2f ambient=%.3f direct=%.3f "
+                   "dir=(%.3f %.3f %.3f) directRGB=(%.3f %.3f %.3f)\n",
+                   c[i].sun ? "(sun)" : c[i].pL ? c[i].pL->m_sName.c_str() : "(dynamic)", type, directional,
+                   fLightAmb, 1.0f - fLightAmb, c[i].dir[0], c[i].dir[1], c[i].dir[2],
+                   out.m_Color[out.m_nLights][0], out.m_Color[out.m_nLights][1], out.m_Color[out.m_nLights][2]);
+        }
+        if (bTrace)
+            printf("[MODELLIGHT]    %-18s att %.3f  -> %.3f %.3f %.3f\n",
+                   c[i].sun ? "(sun)" : c[i].pL ? c[i].pL->m_sName.c_str() : "(dynamic)",
+                   c[i].att, c[i].col[0], c[i].col[1], c[i].col[2]);
         ++out.m_nLights;
     }
 
+    // Keep the model-wide baseline intact. The actual vertex shading
+    // replaces only the eligible dynamic light contributions.
+    if (out.m_nVertexLights)
+    {
+        out.m_VertexBlend = vertexBlend;
+        out.m_bVertexTrace = bTrace;
+    }
+    if (bTrace)
+        printf("[MODELVERTEX] blend=%.2f eligible=%d/%d\n",
+               vertexBlend, out.m_nVertexLights, out.m_nLights);
+
     // Fill only a deficit in the static model light, from the area's own
-    // (bilinearly sampled) baked RGB. Dynamic lights remain additive. No
+    // (spatially and bilinearly sampled) local lightmap RGB, including a
+    // bounded animated lightmap contribution. Dynamic lights remain additive. No
     // constant minimum: a dark floor yields little or no extra illumination,
     // and a sufficiently lit character needs no extra ray at all.
-    const float strength = LTModelLightFill::Strength();
-    if (bCharacterFill && strength > 0.0f &&
+    const float strength = LTModelLightFill::Strength() *
+        (pViewEye ? LTModelSunLight::kViewFillScale : 1.0f);
+    // The static table cannot track animated lightmap contributions.
+    // Reuse the local deficit check even when sampled, not an additive
+    // second static lighting term. Excluded fast lights remain excluded.
+    const bool allowLocalFill = LTModelAmbientGrid::AllowLocalFill(useGrid);
+    if (bTrace && useGrid)
+        printf("[MODELGRID] localFill=%s\n", allowLocalFill ? "deficit" : "raw-disabled");
+    if (allowLocalFill && environmentFill && strength > 0.0f &&
         std::min(staticAmbient[0], std::min(staticAmbient[1], staticAmbient[2])) < strength)
     {
         float baked[3];
-        if (SampleBakedModelAmbient(p, baked))
+        if (SampleBakedModelAmbient(envPos, baked, bTrace))
         {
             float added[3];
-            LTModelLightFill::FillDeficit(staticAmbient, baked, LTLightMapScale(), strength, added);
+            const float invCap = LTLightCalibration::Enabled() ?
+                                 LTLightCalibration::HighlightInvCap() : 0.0f;
+            LTModelLightFill::FillDeficit(staticAmbient, baked, LTLightMapScale(),
+                                          strength, added, invCap);
             for (int k = 0; k < 3; ++k) out.m_Ambient[k] += added[k];
             if (bTrace)
                 printf("[MODELLIGHT] baked floor RGB %.3f %.3f %.3f; fill +%.3f %.3f %.3f\n",
@@ -4516,9 +5069,6 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
     {
         printf("[MODELLIGHT] at (%.0f %.0f %.0f): ambient %.3f %.3f %.3f, %d light(s)\n",
                p[0], p[1], p[2], out.m_Ambient[0], out.m_Ambient[1], out.m_Ambient[2], out.m_nLights);
-        for (size_t i = 0; i < c.size() && i < (size_t)out.m_nLights; ++i)
-            printf("[MODELLIGHT]    %-18s att %.3f  -> %.3f %.3f %.3f\n", c[i].pL ? c[i].pL->m_sName.c_str() : "(dynamic)",
-                   c[i].att, c[i].col[0], c[i].col[1], c[i].col[2]);
         fflush(stdout);
     }
 }
@@ -5314,7 +5864,7 @@ namespace
     // What the hook hands back, in d3d.ren's terms: whether the model keeps
     // its texture (MHF_USETEXTURE), its colour (0..1, d3d.ren's ObjectColor
     // / 255) and its light add (0..1, ModelAdd unless the hook changed it).
-    struct HookOut { bool bTexture; float col[3]; float add[3]; };
+    struct HookOut { bool bTexture; unsigned objectFlags; float col[3]; float add[3]; };
 
     // ⚠️ d3d.ren's ORDER (0x1001a80d..0x1001a87a): ObjectColor = the object's
     // colour bytes, LightAdd = the scene's ModelAdd, m_Flags = MHF_USETEXTURE,
@@ -5328,6 +5878,7 @@ namespace
     {
         HookOut o;
         o.bTexture = true;
+        o.objectFlags = d.m_nObjFlags;
         for (int k = 0; k < 3; ++k) { o.col[k] = d.m_Colour[k]; o.add[k] = g_ModelAdd[k] / 255.0f; }
         if (!s_pfnModelHook || !d.m_hHookObj || ModelHookOff()) return o;
 
@@ -5342,6 +5893,7 @@ namespace
         s_pfnModelHook(&hd, s_pModelHookUser);
 
         o.bTexture = (hd.m_Flags & MHF_USETEXTURE) != 0;
+        o.objectFlags = hd.m_ObjectFlags;
         o.col[0] = vCol.x / 255.0f; o.col[1] = vCol.y / 255.0f; o.col[2] = vCol.z / 255.0f;
         o.add[0] = vAdd.x / 255.0f; o.add[1] = vAdd.y / 255.0f; o.add[2] = vAdd.z / 255.0f;
 
@@ -5448,7 +6000,7 @@ namespace
 }
 
 bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
-                                   DynamicDraw& out)
+                                   DynamicDraw& out, const float* pViewEye)
 {
     // The game's model hook first (5fm): it decides the texture as well as
     // the light.
@@ -5622,16 +6174,35 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
     const bool checkBounds = d.m_bCheckAnimatedBounds && ObjectCulling();
     const bool traceBounds = !m_bReflecting && !d.m_bReallyClose &&
                              TraceAnimatedBounds(d.sModel);
-    if (checkBounds)
+    // Share the existing posed bounds with the lighting broad phase. Only
+    // lit world-space characters and ordinary dynamic point lights need it.
+    const bool characterLighting = d.m_bCharacterLight && hook.bTexture &&
+        !d.m_bReallyClose && !d.m_bNoLight && d.m_nBlendOp == 0;
+    const bool viewCandidate = LTModelSunLight::ViewEligible(
+        d.m_bReallyClose, d.m_bDynamicDirLight, hook.bTexture, d.m_bNoLight,
+        d.m_nBlendOp != 0 || LTIsTranslucentDraw(d.m_fAlpha, d.m_nBlendOp), pViewEye);
+    const bool viewLighting = viewCandidate && LTModelSunLight::ViewEnabled();
+    const bool probeLights = !OldModelLight() && PosedPointLightsEnabled() &&
+        characterLighting && pPose &&
+        std::any_of(m_FrameLights.begin(), m_FrameLights.end(), IsPosedPointLight);
+    LTModelDraw::VisibilityBox bounds;
+    bool known = false;
+    const bool beamBounds = !OldModelLight() && characterLighting && pPose &&
+        std::any_of(m_FrameLights.begin(),m_FrameLights.end(),[](const LTDynamicLight& l) {
+            return l.m_BeamImpact.active && !(l.m_Flags & FLAG_ONLYLIGHTWORLD);
+        });
+    if (checkBounds || probeLights || beamBounds)
     {
         if (pM->m_nAnimatedBounds < 0)
             pM->m_nAnimatedBounds =
                 LTModelDraw::BuildAnimatedVisibilityBounds(pM->m_Model,
                                                            pM->m_AnimatedBounds) ? 1 : 0;
-        LTModelDraw::VisibilityBox bounds;
-        const bool known = pPose && pM->m_nAnimatedBounds == 1 &&
+        known = pPose && pM->m_nAnimatedBounds == 1 &&
             LTModelDraw::PosedVisibilityBounds(pM->m_AnimatedBounds, *pPose,
                                                Place, bDynMirror, bounds);
+    }
+    if (checkBounds)
+    {
         // Keep unknown/malformed bounds visible. Never introduce a new
         // reject where the original test would have allowed the model.
         const bool visible = !known || BoxVisibleNow(bounds.min, bounds.max);
@@ -5794,7 +6365,7 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
     // ⚠️ THE LEVEL'S LIGHT, sampled at this object -- see
     // BuildModelLights. LT_LIGHTTRACE=<substr> prints what one model
     // received, once per distinct position bucket.
-    LTModelDraw::LTModelLighting ML;
+    LTModelDraw::LTModelLighting ML{};
     bool bML = !OldModelLight();
     if (bML)
     {
@@ -5804,15 +6375,44 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
             std::string a = d.sModel, b = pLT;
             for (size_t q = 0; q < a.size(); ++q) a[q] = (char)toupper((unsigned char)a[q]);
             for (size_t q = 0; q < b.size(); ++q) b[q] = (char)toupper((unsigned char)b[q]);
-            if (a.find(b) != std::string::npos)
+            // The first-person arms are part of the weapon model, not named
+            // Cate. Trace all close-pass models with this semantic selector.
+            if (b == "VIEWMODEL" ? d.m_bReallyClose : a.find(b) != std::string::npos)
             {
                 static std::set<std::string> seenL;
                 char szK[256];
-                snprintf(szK, sizeof(szK), "%s|%d|%d|%d", d.sModel.c_str(),
-                         (int)(d.m_Pos[0] / 16), (int)(d.m_Pos[1] / 16), (int)(d.m_Pos[2] / 16));
-                bTrace = seenL.insert(szK).second;
+                // A stationary actor must be traced again when a light
+                // switches on. Keep the existing position-bucket limit.
+                snprintf(szK, sizeof(szK), "%s|%d|%d|%d|%zu", d.sModel.c_str(),
+                         (int)(d.m_Pos[0] / 16), (int)(d.m_Pos[1] / 16), (int)(d.m_Pos[2] / 16),
+                         m_FrameLights.size());
+                bTrace = !m_bReflecting && seenL.insert(szK).second;
+                // Also trace a stationary actor when only the animated
+                // lightmap changes, even if the dynamic light count does not.
+                // Bound this additional tracing to four reports per second.
+                if (!m_bReflecting)
+                {
+                    using Clock = std::chrono::steady_clock;
+                    static unsigned int lastComposed = ~0u;
+                    static Clock::time_point nextTrace{};
+                    const auto now = Clock::now();
+                    if (lastComposed != m_nLAComposed && now >= nextTrace)
+                        bTrace = true;
+                    if (bTrace)
+                    {
+                        lastComposed = m_nLAComposed;
+                        nextTrace = now + std::chrono::milliseconds(250);
+                    }
+                }
             }
         }
+        if (bTrace && d.m_bReallyClose && pViewEye)
+            printf("[MODELVIEW] model=%s eligible=%d enabled=%d dynamicDir=%d "
+                   "noLight=%d eye=(%.1f %.1f %.1f) model=(%.1f %.1f %.1f)\n",
+                   d.sModel.c_str(), int(viewCandidate), int(viewLighting),
+                   int(d.m_bDynamicDirLight), int(d.m_bNoLight),
+                   pViewEye[0], pViewEye[1], pViewEye[2],
+                   d.m_Pos[0], d.m_Pos[1], d.m_Pos[2]);
         if (d.m_bNoLight && LTNoLightEnabled())
         {
             // FLAG_NOLIGHT: the object's own colour (as the hook left it),
@@ -5824,9 +6424,24 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
         {
             if (bTrace) printf("[MODELLIGHT] model %s (character fill %s)\n",
                                d.sModel.c_str(), d.m_bCharacterLight ? "eligible" : "not eligible");
-            ComputeModelLighting(d.m_Pos, ML, bTrace,
-                d.m_bCharacterLight && hook.bTexture && !d.m_bReallyClose &&
-                !d.m_bNoLight && d.m_nBlendOp == 0);
+            std::vector<float> posedLightD2;
+            float posedCentre[3] = {};
+            const bool sampled = probeLights && known &&
+                SamplePosedPointLights(pM->m_Model, *pPose, Place, bDynMirror,
+                                       bounds, m_FrameLights, posedLightD2);
+            if (sampled)
+                for (int k = 0; k < 3; ++k)
+                    posedCentre[k] = 0.5f * (bounds.min[k] + bounds.max[k]);
+            if (bTrace)
+                printf("[MODELPOSELIGHT] enabled=%d sampled=%d eligible=%d pose=%d lights=%zu\n",
+                       int(PosedPointLightsEnabled()), int(sampled), int(characterLighting),
+                       int(pPose != nullptr), m_FrameLights.size());
+            ComputeModelLighting(d.m_Pos, ML, bTrace, characterLighting,
+                sampled ? &posedLightD2 : nullptr, sampled ? posedCentre : nullptr,
+                viewLighting ? pViewEye : nullptr,
+                beamBounds && known ? &bounds : nullptr);
+            if (ML.m_nVertexLights)
+                std::memcpy(ML.m_VertexWorld, Place, sizeof(ML.m_VertexWorld));
             // ⚠️ d3d.ren's VERTEX RULE (0x1000925f..0x100092d4): colour =
             // min(255, light x ObjectColor/255 + LightAdd) per channel, the
             // light being the level's (ambient + each light x N.L) -- ModelAdd
@@ -5843,7 +6458,12 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
                 for (int k = 0; k < 3; ++k)
                     ML.m_Ambient[k] = (ML.m_Ambient[k] - g_ModelAdd[k] / 255.0f) * hook.col[k] + hook.add[k];
                 for (int l = 0; l < ML.m_nLights; ++l)
-                    for (int k = 0; k < 3; ++k) ML.m_Color[l][k] *= hook.col[k];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        ML.m_Color[l][k] *= hook.col[k];
+                        // Both portions must receive the SAME object/hook tint.
+                        ML.m_Vertex[l].ambient[k] *= hook.col[k];
+                    }
             }
         }
     }
@@ -5919,10 +6539,141 @@ bool CLTWorldScene::PrepareDynamic(const LTDynamicModel& d, const float* MVP,
     out.m_bPose = (pPose != 0);
     if (pPose) out.m_Pose = pose;
     out.m_bLit = bML;
+    out.m_bShadow = d.m_bCharacterShadow && (hook.objectFlags & FLAG_SHADOW) != 0 &&
+                    !d.m_bReallyClose && !LTIsTranslucentDraw(d.m_fAlpha, d.m_nBlendOp);
     if (bML) out.m_Light = ML;
     return true;
 }
 
+
+void CLTWorldScene::QueueCharacterShadow(const LTDynamicModel& d, const DynamicDraw& dd,
+                                         std::vector<LTCharacterShadow::Caster>& casters) const
+{
+    using namespace LTCharacterShadow;
+    if (!m_CharacterShadowSettings.Active() || m_bReflecting || !dd.m_bShadow)
+        return;
+    Caster c;
+    for (int k=0;k<3;++k) { c.pos[k]=d.m_Pos[k]; c.half[k]=d.m_ShadowHalf[k]; }
+    if (!ValidCaster(c))
+    {
+        const auto& anims=dd.m_pModel->m_Model.GetAnims();
+        if (anims.empty()) return;
+        const size_t a=d.m_nAnim>=0 && (size_t)d.m_nAnim<anims.size()?(size_t)d.m_nAnim:0;
+        for (int k=0;k<3;++k) c.half[k]=anims[a].m_Dims[k]*std::fabs(d.m_Scale[k]);
+    }
+    if (ValidCaster(c)) casters.push_back(c);
+}
+
+namespace
+{
+    const LT3DTexture* CharacterShadowTexture(unsigned bucket)
+    {
+        // Immutable textures and stable addresses across scenes; only one
+        // physical RGBA upload on GLES (the blend variants share its pixels).
+        struct MaskTextures
+        {
+            static constexpr int Side() { return 64; }
+            std::array<unsigned char,64*64*4> rgba{};
+            std::array<LT3DTexture, LTCharacterShadow::AlphaSteps+1> textures;
+            MaskTextures()
+            {
+                for (int y=0;y<Side();++y)
+                    for (int x=0;x<Side();++x)
+                        rgba[4*(y*Side()+x)+3] = (unsigned char)std::lround(255.0f*
+                            LTCharacterShadow::Mask(float(x)/(Side()-1),float(y)/(Side()-1)));
+                for (size_t i=0;i<textures.size();++i)
+                {
+                    auto& t=textures[i];
+                    t.m_pRGBA=rgba.data();
+                    t.m_Width=t.m_Height=Side();
+                    t.m_bBlend=true;
+                    t.m_bTexAlpha=true;
+                    t.m_fConstAlpha=float(i)/LTCharacterShadow::AlphaSteps;
+                    if (i) t.m_pPixelOwner=&textures[0];
+                }
+            }
+        };
+        static const MaskTextures mask;
+        return &mask.textures[std::min(bucket,(unsigned)LTCharacterShadow::AlphaSteps)];
+    }
+}
+
+void CLTWorldScene::DrawCharacterShadows(const LT3DTarget& t, const float* MVP, const float* eye,
+                                         std::vector<LTCharacterShadow::Caster>& casters,
+                                         Stats& st, ILTWorldGeomSink* sink)
+{
+    using namespace LTCharacterShadow;
+    if (m_bReflecting) return; // no reflection-pass cost or clip-plane leakage
+    const auto& s=m_CharacterShadowSettings;
+    const bool ready=LTWorldCollide_ReadyFor(&m_World);
+    unsigned tested=0, receivers=0, triangles=0;
+    if (s.Active() && ready && !casters.empty() && Finite3(eye))
+    {
+        std::stable_sort(casters.begin(),casters.end(),[eye](const Caster& a,const Caster& b){
+            return Distance2(a.pos,eye)<Distance2(b.pos,eye);
+        });
+        LT3DTarget target=t;
+        target.m_bBilinear=true;
+        target.m_pLightMap=nullptr;
+        target.m_pDynLights=nullptr;
+        target.m_pChrome=nullptr;
+        auto* collide=LTGetWorldCollide();
+        std::vector<float> tris;
+        for (const Caster& c:casters)
+        {
+            if (tested>=MaxCasters || Distance2(c.pos,eye)>=FadeFar*FadeFar) break;
+            ++tested;
+            const float from[3]={c.pos[0],c.pos[1]+1.0f,c.pos[2]};
+            const float to[3]={c.pos[0],c.pos[1]-c.half[1]-MaxGap-1.0f,c.pos[2]};
+            float hit[3], normal[3], fraction;
+            unsigned poly=0;
+            if (!collide->RaySegment(from,to,hit,normal,&fraction,&poly) || !poly) continue;
+            Footprint f;
+            if (!BuildFootprint(s,c,hit,normal,eye,f)) continue;
+            const unsigned bucket=AlphaBucket(f.strength);
+            if (!bucket) continue;
+            collide->GatherShadowReceivers(m_World,poly,f.centre,f.normal,f.radius,tris);
+            if (tris.empty()) continue;
+            ++receivers;
+            const LT3DTexture* tex=CharacterShadowTexture(bucket);
+            for (size_t i=0;i+8<tris.size();i+=9)
+            {
+                const auto verts=ClipTriangle(f,&tris[i]);
+                for (size_t j=1;j+1<verts.size();++j)
+                {
+                    const Vertex* corners[3]={&verts[0],&verts[j],&verts[j+1]};
+                    float W[3][3];
+                    LT3DVert V[3]{};
+                    for (int k=0;k<3;++k)
+                    {
+                        memcpy(W[k],corners[k]->pos,sizeof W[k]);
+                        LT3D::TransformPoint(MVP,W[k],V[k].m_Clip);
+                        V[k].m_U=Clamp01(corners[k]->u);
+                        V[k].m_V=Clamp01(corners[k]->v);
+                        V[k].m_R=V[k].m_G=V[k].m_B=1.0f;
+                    }
+                    if (sink) sink->Tri(tex,W,V);
+                    else st.m_nPixels+=LT3D::DrawTriangle(target,tex,V[0],V[1],V[2],false);
+                    ++triangles;
+                }
+            }
+        }
+        st.m_nObjTris+=triangles;
+    }
+    static const char* trace=getenv("LT_CHARACTER_SHADOW_TRACE");
+    if (trace && strcmp(trace,"1")==0)
+    {
+        static unsigned frame=0;
+        if ((frame++%120)==0)
+        {
+            printf("[CHARSHADOW] active=%d draw=%d max=%.1f projected=%d alpha=%.1f offset=%.3f collision=%d eligible=%zu tested=%u receivers=%u triangles=%u backend=%s\n",
+                   int(s.Active()),int(s.draw),s.maxModelShadows,int(s.projected),
+                   s.alpha,s.offset,int(ready),casters.size(),tested,receivers,triangles,
+                   sink?"GPU":"CPU");
+            fflush(stdout);
+        }
+    }
+}
 
 // ----------------------------------------------------------------------- //
 // VISIBILITY (HANDOVER 5ea) -- see ltworldrender.h.
@@ -6848,6 +7599,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     };
 
     drawObjectPass(false);
+    std::vector<LTCharacterShadow::Caster> shadowCasters;
 
     // ---- pass 3b: GAME-SPAWNED objects ---------------------------------- //
     //
@@ -6875,6 +7627,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
             if (LTIsTranslucentDraw(d.m_fAlpha, d.m_nBlendOp)) continue;   // pass 5
             DynamicDraw dd;
             if (!PrepareDynamic(d, MVP, dd)) continue;
+            QueueCharacterShadow(d, dd, shadowCasters);
             CachedModel* pM = dd.m_pModel;
 
             if (ProbeOn()) LT3D::g_bProbeHold = !ProbeWants(d.sModel);
@@ -6906,6 +7659,8 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
             st.m_nPixels  += ms.m_nPixels;
         }
     }
+
+    DrawCharacterShadows(t, MVP, pEye3, shadowCasters, st);
 
     // ---- pass 4: BLENDED geometry --------------------------------------- //
     //
@@ -7100,7 +7855,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         auto drawClose = [&](const LTDynamicModel& d)
         {
             DynamicDraw dd;
-            if (!PrepareDynamic(d, MVPC, dd)) return;
+            if (!PrepareDynamic(d, MVPC, dd, pEye3)) return;
             if (!bCleared) { LT3D::ClearDepth(t); bCleared = true; }
             CachedModel* pM = dd.m_pModel;
             LTModelDrawStats ms = LTModelDraw::Draw(

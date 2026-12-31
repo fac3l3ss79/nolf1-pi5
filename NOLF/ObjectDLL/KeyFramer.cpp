@@ -13,6 +13,7 @@
 #include "iltserver.h"
 #include "ServerUtilities.h"
 #include "stdio.h"
+#include <stdlib.h>
 #include "ObjectMsgs.h"
 #include "SoundMgr.h"
 #include "ltbeziercurve.h"
@@ -1973,7 +1974,7 @@ void KeyFramer::UpdateShadowObjects()
 	float fPercent;
 	LAInfo info;
 
-	if (m_hLightAnim == INVALID_LIGHT_ANIM) return;
+	if (m_hLightAnim == INVALID_LIGHT_ANIM || !m_pKeys || !m_pPosition1) return;
 
 	CalcLMAnimFrames(uLightAnimFrame1, uLightAnimFrame2, fPercent);
 
@@ -2667,6 +2668,29 @@ void KeyFramer::Save(HMESSAGEWRITE hWrite, uint32 dwSaveFlags)
 void KeyFramer::Load(HMESSAGEREAD hRead, uint32 dwLoadFlags)
 {
 	if (!hRead) return;
+
+    // InitialUpdate is skipped on save-game loads. Rebind the authored
+    // shadow animation, but keep the frame, timing and light parameters
+    // already restored by the engine.
+    char objectName[64], animName[128];
+    ILTLightAnim *pAnim = g_pLTServer->GetLightAnimLT();
+    if (pAnim &&
+        g_pLTServer->GetObjectName(m_hObject, objectName, sizeof(objectName)) == LT_OK &&
+        objectName[0])
+    {
+        GetKFModelAnimName(animName, objectName);
+        if (pAnim->FindLightAnim(animName, m_hLightAnim) == LT_OK &&
+            m_hLightAnim != INVALID_LIGHT_ANIM && getenv("LT_LATRACE"))
+        {
+            LAInfo info;
+            if (pAnim->GetLightAnimInfo(m_hLightAnim, info) == LT_OK)
+                printf("[SHADOWRESTORE] keyframer '%s' -> '%s' handle=%u frames=%u,%u radius=%.1f blend=%.3f\n",
+                       objectName, animName, (unsigned)m_hLightAnim,
+                       (unsigned)info.m_iFrames[0], (unsigned)info.m_iFrames[1],
+                       info.m_fLightRadius, info.m_fBlendPercent);
+            fflush(stdout);
+        }
+    }
 
 	// Load m_pCommands
     HSTRING hStr = g_pLTServer->ReadFromMessageHString(hRead);

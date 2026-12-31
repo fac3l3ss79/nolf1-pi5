@@ -129,6 +129,17 @@ public:
                                float* pPoint3, float* pNormal3, float* pT,
                                unsigned int* pPolyId) const;
 
+    // Lighting-only query: opaque solid geometry, including live solid
+    // brush polygons whose surface IDs are known. Does not change physics rays.
+    bool            RayLightBlocked(const CLTWorld& world, const float* from,
+                                    const float* to) const;
+
+    // Static receiver triangles near a ground hit, on its plane. Uses the
+    // existing collision grid; never returns geometry from another layer.
+    void GatherShadowReceivers(const CLTWorld& world, unsigned int hitPoly,
+                               const float* centre, const float* normal,
+                               float radius, std::vector<float>& out) const;
+
     // True when a sphere at this position overlaps anything solid. Used to
     // decide whether a spawn point is inside geometry.
     bool            Overlaps(const float* pPos3, float fRadius) const;
@@ -154,13 +165,15 @@ private:
     // segment passes through (5ee); false tests every triangle (the old way).
     // Both return the same triangle: nearest t, lowest index on a tie.
     bool            RayStatic(const float* o, const float* d, float fLen, bool bGrid,
-                              float* pBest, float* pNormal3, unsigned int* pPoly) const;
+                              float* pBest, float* pNormal3, unsigned int* pPoly,
+                              const CLTWorld* lightWorld = nullptr) const;
 
     // ...and the door half: lowers *pBest when a door triangle is nearer and
     // returns true if one was. bCull skips a block of door triangles whose
     // box the segment misses (5ee); false tests every one (the old way).
     bool            RayDynamic(const float* o, const float* d, bool bCull,
-                               float* pBest, float* pNormal3) const;
+                               float* pBest, float* pNormal3,
+                               const CLTWorld* lightWorld = nullptr) const;
 
     std::vector<float>              m_Tris;     // 9 floats per triangle
     std::vector<unsigned int>       m_TriPoly;  // LTWorldPolyId, one per triangle
@@ -245,6 +258,7 @@ CLTWorldCollide* LTGetWorldCollide();
 void             LTWorldCollide_BuildFor(const CLTWorld* pWorld);
 void             LTWorldCollide_Reset();
 bool             LTWorldCollide_Ready();
+bool             LTWorldCollide_ReadyFor(const CLTWorld* world);
 
 // ⚠️ AN HPOLY THIS PORT HANDS OUT: ((world model index + 1) << 20) | polygon.
 // Never 0 (the game reads 0 as "no polygon") and never INVALID_HPOLY.

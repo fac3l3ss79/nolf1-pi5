@@ -12,6 +12,7 @@
 
 #include "Stdafx.h"
 #include "GameClientShell.h"
+#include "ltshadowcamera.h"
 #include "MsgIDs.h"
 #include "CommandIDs.h"
 #include "WeaponModel.h"
@@ -153,7 +154,7 @@ LTFLOAT             s_fDeathDelay   = 0.0f;
 
 LTVector            g_vPlayerCameraOffset = g_kvPlayerCameraOffset;
 
-int					g_nCinSaveModelShadows = 0;
+static LTShadowCamera::State s_CinematicShadowState;
 
 static uint8		s_nLastCamType = CT_FULLSCREEN;
 
@@ -2557,8 +2558,10 @@ void CGameClientShell::TurnOnAlternativeCamera(uint8 nCamType)
 
 	// Turn off model shadows in cinematics...
 
-	g_nCinSaveModelShadows = GetConsoleInt("MaxModelShadows", 0);
-	WriteConsoleInt("MaxModelShadows", 0);
+	// UpdateAlternativeCamera calls this every active-camera frame. Saving
+	// unconditionally replaced the gameplay preference with zero on frame 2.
+	if (s_CinematicShadowState.Suppress(GetConsoleInt("MaxModelShadows", 0)))
+		WriteConsoleInt("MaxModelShadows", 0);
 }
 
 
@@ -2591,7 +2594,11 @@ void CGameClientShell::TurnOffAlternativeCamera(uint8 nCamType)
 
 	// Set shadows back to whatever they were set to before...
 
-	WriteConsoleInt("MaxModelShadows", g_nCinSaveModelShadows);
+	// ExitLevel/LoadGame may call this without a preceding cinematic.
+	// Do not write a stale or uninitialized saved value on those paths.
+	int nSavedShadows = 0;
+	if (s_CinematicShadowState.Restore(nSavedShadows))
+		WriteConsoleInt("MaxModelShadows", nSavedShadows);
 }
 
 

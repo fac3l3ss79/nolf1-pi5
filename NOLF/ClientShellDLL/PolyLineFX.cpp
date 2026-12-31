@@ -20,6 +20,8 @@
 #include "VarTrack.h"
 #if defined(__linux__)
 #include "ltplayerflash.h"
+#include "ltbeamfidelity.h"
+#include "ltbeamshaft.h"
 #endif
 
 VarTrack g_vtTestingTexture;
@@ -651,6 +653,12 @@ LTBOOL CPolyLineFX::Draw(ILTCustomDraw *pDraw)
                 static const bool legacyGradient = getenv("LT_PLAYERFLASH_GRADIENT_LEGACY") != 0;
                 const bool analyticGradient = (playerProfile && !legacyGradient) ||
                     m_cs.bNPCFlashGradient != LTFALSE;
+                const bool wideShaft = playerProfile && LTBeamFidelity::Enabled() &&
+                    LTBeamShaft::Enabled();
+                const bool npcSoftCap = !playerProfile && m_cs.bNPCFlashGradient != LTFALSE &&
+                    LTBeamFidelity::Enabled() && LTBeamShaft::NPCSoftCapEnabled();
+                const bool softCap = analyticGradient && m_cs.bAdditive &&
+                    ((wideShaft && LTBeamShaft::SoftCapEnabled()) || npcSoftCap);
                 const int columns = analyticGradient ? 2 : (playerProfile ? 13 : 5);
                 LTVertex rows[2][13];
                 const float endHalf = (*pNextVert)->fOffset;
@@ -676,9 +684,13 @@ LTBOOL CPolyLineFX::Draw(ILTCustomDraw *pDraw)
                     const PolyVertStruct& cv = j ? **pNextVert : **pCurVert;
                     static const float foreground = LTFlashProfileValue(
                         getenv("LT_PLAYERFLASH_FOREGROUND"), 0.52f, 0.08f, 0.75f);
-                    const float nearHalf = playerProfile ?
+                    float nearHalf = playerProfile ?
                         LTFlashProfileNearHalf((*pCurVert)->fOffset, endHalf,
                                                vPt1Trans.z, foreground) : startHalf;
+                    if (wideShaft)
+                        nearHalf = LTBeamShaft::NearHalf(nearHalf,endHalf,vPt1Trans.z,vPt2Trans.z);
+                    else if (playerProfile && LTBeamFidelity::Enabled())
+                        nearHalf = LTBeamFidelity::PlayerNearHalf(nearHalf,endHalf,vPt1Trans.z,vPt2Trans.z);
                     const float halfWidth = j ? endHalf : nearHalf;
                     if (playerProfile && j == 0 && getenv("LT_FLASHTRACE"))
                     {
@@ -691,8 +703,8 @@ LTBOOL CPolyLineFX::Draw(ILTCustomDraw *pDraw)
                     // Preserve the established longitudinal fade and tint.
                     static const float beamGain = LTFlashProfileValue(
                         getenv("LT_PLAYERFLASH_BEAM_GAIN"), 0.75f, 0.0f, 1.0f);
-                    const float fade = playerProfile ? (j ? 0.16f : 0.82f)*beamGain
-                                                     : (j ? 0.32f : 0.38f);
+                    const float fade = wideShaft ? LTBeamShaft::AxialGain(j!=0)*beamGain :
+                        (playerProfile ? (j ? 0.16f : 0.82f)*beamGain : (j ? 0.32f : 0.38f));
                     for (int k=0; k<columns; ++k)
                     {
                         // The analytic quad must use BOTH extremes (-1,+1),
@@ -703,7 +715,8 @@ LTBOOL CPolyLineFX::Draw(ILTCustomDraw *pDraw)
                         // In the analytic path both edge vertices carry full
                         // intensity. The shader feathers it after interpolation.
                         const float weight = analyticGradient ? 1.0f :
-                            (playerProfile ? LTFlashProfileWeight(offset) : guardWeights[k]);
+                            (wideShaft ? LTBeamShaft::Weight(1.f,offset) :
+                                (playerProfile ? LTFlashProfileWeight(offset) : guardWeights[k]));
                         LTVertex& v = rows[j][k];
                         v.m_Vec = pt + side*(halfWidth*offset);
                         MatVMul_InPlace(&mInvCam, &v.m_Vec);
@@ -711,7 +724,7 @@ LTBOOL CPolyLineFX::Draw(ILTCustomDraw *pDraw)
                         v.m_Color.Init((uint8)(cv.vCurInnerColor.x*a),
                                        (uint8)(cv.vCurInnerColor.y*a),
                                        (uint8)(cv.vCurInnerColor.z*a),
-                                       (uint8)(cv.fCurAlpha*a));
+                                       softCap ? (uint8)(j ? 255 : 0) : (uint8)(cv.fCurAlpha*a));
                         if (analyticGradient)
                         {
                             v.m_TU = halfWidth;
@@ -728,7 +741,10 @@ LTBOOL CPolyLineFX::Draw(ILTCustomDraw *pDraw)
                 if (analyticGradient)
                 {
                     pDraw->GetState(LTRSTATE_COLOROP, savedColorOp);
-                    pDraw->SetState(LTRSTATE_COLOROP, kLTFlashGradientColorOp);
+                    pDraw->SetState(LTRSTATE_COLOROP,
+                        softCap ? (npcSoftCap ? LTBeamShaft::NPCSoftCapColorOp :
+                            LTBeamShaft::SoftCapColorOp) :
+                            (wideShaft ? LTBeamShaft::ColorOp : kLTFlashGradientColorOp));
                 }
                 for (int k=0; k<columns-1; ++k)
                 {

@@ -126,3 +126,23 @@ switches.
 Thanks to Matthias Schonder ([MatzeLoCal/NOLF1](https://github.com/MatzeLoCal/NOLF1)) and the original NOLF and LithTech developers. The upstream history, macOS code, [original README](README-upstream.md) and [upstream engine deviations](DEVIATIONS.md) are retained.
 
 The Raspberry Pi changes do not add commercial game archives or distribute a playable copy of the game. Use your own legally obtained game data. No One Lives Forever, The Operative, LithTech and associated marks belong to their respective owners.
+
+### Lighting fidelity (Stages 1–8B, 10–11)
+
+The lighting sequence is separate from the earlier renderer/launcher stage
+numbers. It integrates live baked-ambient sampling, posed model lighting,
+ambient-grid deficit correction, authored sunlight on actors and the
+viewmodel, bounded local-light occlusion, circular character shadows, and
+the improved flashlight/searchlight and soft beam junctions (10–10D).
+Lighting Stage 9's extended per-vertex eligibility experiment was reverted;
+the earlier per-vertex attenuation support remains.
+
+Stage 11's shared lightmap highlight correction and live renderer calibration
+are enabled by default. See [Stage 11](README-rpi5-lighting-stage11.md),
+[Stage 7](README-rpi5-lighting-stage7.md),
+[Stages 8/8B](README-rpi5-lighting-stage8.md), and
+[Stage 10D](README-rpi5-lighting-stage10d.md) for the diagnostic controls.
+Use `LT_LIGHTCAL=0` to disable Stage 11's changes (the prior GLES cap remains)
+and `LT_LIGHTCAL_TRACE=1` for calibration diagnostics. No activation variables
+are required for normal lighting stages. Original Windows colour/gamma
+equivalence and Raspberry Pi 5 performance still need real-game verification.

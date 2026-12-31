@@ -49,6 +49,7 @@
 #define __LT_MODEL_DRAW_H__
 
 #include "lt3d.h"
+#include "ltmodelvertexlight.h"
 
 #include <vector>
 #include <cstddef>
@@ -421,6 +422,15 @@ namespace LTModelDraw
         int     m_nLights;
         float   m_Dir[kMaxLights][3];       // unit, light -> object
         float   m_Color[kMaxLights][3];     // 0..1, attenuated
+        // Stage 4 (ordinary posed point sources only). m_Ambient retains
+        // the complete Stage 3 baseline; m_Vertex stores each eligible
+        // source's own ambient portion so it can be adjusted independently.
+        // The placement includes scale and origin offset, unlike pNormalMatrix.
+        int     m_nVertexLights;
+        float   m_VertexBlend;
+        bool    m_bVertexTrace;
+        float   m_VertexWorld[16];
+        LTModelVertexLight::Point m_Vertex[kMaxLights];
     };
 
     // ⚠️ MODEL CHROME (HANDOVER 5en) -- d3d.ren's per-vertex rule (0x10003ae0,

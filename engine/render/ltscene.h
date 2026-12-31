@@ -45,6 +45,7 @@
 
 #include "lt2d.h"
 #include "lt3d.h"
+#include "ltbeamfidelity.h"
 
 #include <deque>
 #include <map>
@@ -174,6 +175,7 @@ struct LTSceneObject
     float           m_fLightRadius;
     bool            m_bSoftFalloff = false;
     LTFlashFootprint m_FlashFootprint;
+    LTBeamFidelity::Impact m_BeamImpact;
 
     // ⚠️ AN OT_CANVAS's draw function (HANDOVER 5fo): SetCanvasFn's CanvasDrawFn
     // (ltbasedefs.h) and its user data, called each frame with an

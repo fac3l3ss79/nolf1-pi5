@@ -19,6 +19,8 @@
 #include "keyframer_light.h"
 #include "HingedDoor.h"
 #include "CommandMgr.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 // Defines....
 
@@ -2138,9 +2140,49 @@ void Door::Save(HMESSAGEWRITE hWrite, uint32 dwSaveFlags)
 //
 // ----------------------------------------------------------------------- //
 
+// ReadProp binds these handles on a fresh world only. The save stores the
+// engine's light animation state, not the Door's private handle array.
+// Recover the authored names without resetting that state or adding bytes
+// to the save format.
+static uint32 RebindDoorLightAnims(ILTLightAnim *pAnim, const char *pName,
+                                  HLIGHTANIM *pHandles)
+{
+    if (!pAnim || !pName || !pName[0]) return 0;
+
+    uint32 count = 0;
+    for (uint32 i = 0; i < MAX_DOOR_LIGHT_ANIMS; ++i)
+    {
+        char animName[256];
+        int n = snprintf(animName, sizeof(animName), "%s_LA_%u",
+                         pName, (unsigned)i);
+        if (n < 0 || (size_t)n >= sizeof(animName)) break;
+        HLIGHTANIM h = INVALID_LIGHT_ANIM;
+        // PreHook creates consecutive entries, one per valid shadow light.
+        if (pAnim->FindLightAnim(animName, h) != LT_OK ||
+            h == INVALID_LIGHT_ANIM) break;
+        pHandles[count++] = h;
+        if (getenv("LT_LATRACE"))
+        {
+            LAInfo info;
+            if (pAnim->GetLightAnimInfo(h, info) == LT_OK)
+                printf("[SHADOWRESTORE] door '%s' -> '%s' handle=%u frames=%u,%u radius=%.1f blend=%.3f\n",
+                       pName, animName, (unsigned)h, (unsigned)info.m_iFrames[0],
+                       (unsigned)info.m_iFrames[1], info.m_fLightRadius,
+                       info.m_fBlendPercent);
+            fflush(stdout);
+        }
+    }
+    return count;
+}
+
 void Door::Load(HMESSAGEREAD hRead, uint32 dwLoadFlags)
 {
 	if (!hRead) return;
+
+    char doorName[256];
+    if (g_pLTServer->GetObjectName(m_hObject, doorName, sizeof(doorName)) == LT_OK)
+        m_nLightAnims = RebindDoorLightAnims(g_pLTServer->GetLightAnimLT(),
+                                           doorName, m_hLightAnims);
 
     g_pLTServer->ReadFromLoadSaveMessageObject(hRead, &m_hActivateObj);
     g_pLTServer->ReadFromLoadSaveMessageObject(hRead, &m_hAttachmentObj);
