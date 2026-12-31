@@ -86,6 +86,9 @@ class CMoveMgr
 		float startDelay, float duration, float strength);
 
 	HOBJECT		GetObject() {return m_hObject;}
+#ifdef __linux__
+    LTBOOL      IsStandExpansionBlocked();
+#endif
 
     void        SetSpectatorMode(LTBOOL bSet);
 	void		OnServerForcePos(HMESSAGEREAD hRead);

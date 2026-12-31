@@ -490,6 +490,7 @@ bool  LTScene_GetAnimDims(void* hObj, int nAnim, float* pD3);
 
 bool  LTScene_GetPhysDims(void* hObj, float* pD3);
 bool  LTScene_SetPhysDims(void* hObj, const float* pD3);
+bool  LTScene_ResizePlayer(void* hObj, const float* pD3);
 bool  LTScene_GetOnGround(void* hObj);
 bool  LTScene_GetGroundContact(void* hObj, float* pNormal3, float* pPoint3, unsigned int* pPoly);
 

@@ -8,6 +8,9 @@
 	// Sets the dims as large as it can by testing to see what's around the object.
 	// The object will get touch notifications if it hits anything while resizing.
 	#define SETDIMS_PUSHOBJECTS	(1<<0)
+	// Native port extension: resize the local mover without its temporary
+	// point-sized collider; preserve the feet and reject blocked expansion.
+	#define SETDIMS_KEEPFEET	(1<<1)
 
 	
 	// Teleport the object to its destination.

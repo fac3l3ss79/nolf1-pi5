@@ -98,6 +98,90 @@ namespace
         float v = vb * denom, w = vc * denom;
         for (int k = 0; k < 3; ++k) out[k] = a[k] + ab[k]*v + ac[k]*w;
     }
+    // Closest pair between an upright segment and a triangle. Endpoints,
+    // the three triangle edges, and a possible face intersection exhaust
+    // the closest-feature cases (including a segment parallel to the face).
+    bool CapsuleTriangle(const float* pos, float r, float half, const float* t,
+                         float* normal, float* depth)
+    {
+        float low[3] = {pos[0], pos[1]-half, pos[2]};
+        float high[3] = {pos[0], pos[1]+half, pos[2]};
+        // Cheap rejection, especially for moving brushes outside the player.
+        for (int k=0;k<3;++k)
+        {
+            const float mn=std::min(t[k],std::min(t[k+3],t[k+6]));
+            const float mx=std::max(t[k],std::max(t[k+3],t[k+6]));
+            if (mn>high[k]+r || mx<low[k]-r) return false;
+        }
+        float best=1e30f, bestD[3]={0,0,0};
+        const auto consider = [&](const float* a, const float* b) {
+            float d[3]; Sub(a,b,d);
+            const float dist=Dot(d,d);
+            if (dist<best) { best=dist; memcpy(bestD,d,sizeof(d)); }
+        };
+        float closest[3]; ClosestOnTri(low,t,t+3,t+6,closest); consider(low,closest);
+        if (half>0.f)
+        {
+            ClosestOnTri(high,t,t+3,t+6,closest); consider(high,closest);
+            // Closest point on each edge to the segment: split edge at the
+            // segment's endpoint heights, then minimize the quadratic on
+            // each piece. Between those heights only horizontal distance counts.
+            for (int edge=0;edge<3;++edge)
+            {
+                const float* a=t+edge*3; const float* b=t+((edge+1)%3)*3;
+                float v[3]; Sub(b,a,v);
+                float cuts[4]={0.f,1.f,0.f,0.f}; int count=2;
+                if (fabsf(v[1])>1e-8f)
+                    for (float y : {low[1], high[1]})
+                    {
+                        const float u=(y-a[1])/v[1];
+                        if (u>0.f && u<1.f) cuts[count++]=u;
+                    }
+                std::sort(cuts,cuts+count);
+                for (int j=0;j<count-1;++j)
+                {
+                    const float mid=a[1]+v[1]*(cuts[j]+cuts[j+1])*.5f;
+                    const bool middle=mid>=low[1]&&mid<=high[1];
+                    const float y=mid<low[1]?low[1]:high[1];
+                    float denom=v[0]*v[0]+v[2]*v[2];
+                    float numer=(pos[0]-a[0])*v[0]+(pos[2]-a[2])*v[2];
+                    if (!middle) { denom+=v[1]*v[1]; numer+=(y-a[1])*v[1]; }
+                    const float u=denom>1e-12f?std::max(cuts[j],std::min(cuts[j+1],numer/denom)):cuts[j];
+                    float q[3]={a[0]+v[0]*u,a[1]+v[1]*u,a[2]+v[2]*u};
+                    float c[3]={pos[0],std::max(low[1],std::min(high[1],q[1])),pos[2]};
+                    consider(c,q);
+                }
+            }
+        }
+        float ab[3],ac[3]; Sub(t+3,t,ab); Sub(t+6,t,ac);
+        float n[3]={ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]};
+        const float nl=sqrtf(Dot(n,n));
+        if (nl<1e-6f) return false;
+        if (half>0.f && fabsf(n[1])>nl*1e-7f)
+        {
+            float a[3]; Sub(t,pos,a);
+            const float y=pos[1]+Dot(n,a)/n[1];
+            if (y>=low[1]&&y<=high[1])
+            {
+                float c[3]={pos[0],y,pos[2]};
+                ClosestOnTri(c,t,t+3,t+6,closest); consider(c,closest);
+            }
+        }
+        if (best>=r*r) return false;
+        const float len=sqrtf(best);
+        if (len>1e-4f)
+            for (int k=0;k<3;++k) normal[k]=bestD[k]/len;
+        else
+        {
+            // Initial overlap can put the axis through a face. Choose its
+            // outward side from the body centre, not from triangle winding.
+            float from[3]; Sub(pos,t,from);
+            const float sign=Dot(n,from)<0.f?-1.f:1.f;
+            for (int k=0;k<3;++k) normal[k]=sign*n[k]/nl;
+        }
+        *depth=r-len;
+        return true;
+    }
 }
 
 
@@ -501,6 +585,84 @@ bool CLTWorldCollide::Overlaps(const float* pPos3, float fRadius) const
         && ContactAny(pPos3, fRadius, &m_Dyn[0], (int)(m_Dyn.size()/9), n, &depth))
         return true;
     return false;
+}
+
+
+bool CLTWorldCollide::CapsuleContact(const float* pos, float r, float half,
+                                   std::vector<int>& cand, float* normal, float* depth) const
+{
+    *depth=0.f;
+    float mn[3]={pos[0]-r,pos[1]-r-half,pos[2]-r};
+    float mx[3]={pos[0]+r,pos[1]+r+half,pos[2]+r};
+    Gather(mn,mx,cand);
+    const auto test=[&](const float* tri) {
+        float n[3], d;
+        if (CapsuleTriangle(pos,r,half,tri,n,&d) && d>*depth)
+        { *depth=d; memcpy(normal,n,sizeof(n)); }
+    };
+    for (int i : cand)
+        if (!TriOff(i)) test(&m_Tris[(size_t)i*9]);
+    for (size_t i=0;i+8<m_Dyn.size();i+=9) test(&m_Dyn[i]);
+    return *depth>0.f;
+}
+
+bool CLTWorldCollide::OverlapsCapsule(const float* pos, float r, float half) const
+{
+    if (!m_bBuilt) return false;
+    std::vector<int> cand; float normal[3],depth;
+    return CapsuleContact(pos,r,half,cand,normal,&depth);
+}
+
+bool CLTWorldCollide::CapsuleGrounded(const float* pos, float r, float half) const
+{
+    // Use the existing floor probe, including moving world models and its
+    // ground-normal threshold, on the bottom sphere only.
+    float foot[3]={pos[0],pos[1]-half,pos[2]}, zero[3]={0,0,0};
+    bool ground=false;
+    MoveSphere(foot,zero,r,&ground);
+    return ground;
+}
+
+void CLTWorldCollide::MoveCapsule(float* pos, const float* delta, float r,
+                                 float half, bool* ground) const
+{
+    if (ground) *ground=false;
+    if (!m_bBuilt)
+    {
+        for (int k=0;k<3;++k) pos[k]+=delta[k];
+        return;
+    }
+    const float len=sqrtf(Dot(delta,delta));
+    if (!std::isfinite(len) || r<1.f || !std::isfinite(r) || !std::isfinite(half)) return;
+    // Never let the iteration cap enlarge a step. Large runaway deltas are
+    // truncated rather than allowing a body to tunnel through a thin floor.
+    const float stride=r*.25f;
+    const int steps=1+(int)std::min(511.f,len/stride);
+    const float fraction=len>stride*steps?stride*steps/len:1.f;
+    float step[3]; for (int k=0;k<3;++k) step[k]=delta[k]*fraction/steps;
+    std::vector<int> cand;
+    for (int s=0;s<steps;++s)
+    {
+        float prev[3]; memcpy(prev,pos,sizeof(prev));
+        float n[3], depth;
+        const bool initiallyClear=!CapsuleContact(prev,r-.02f,half,cand,n,&depth);
+        for (int k=0;k<3;++k) pos[k]+=step[k];
+        for (int it=0;it<10;++it)
+        {
+            if (!CapsuleContact(pos,r,half,cand,n,&depth)) break;
+            for (int k=0;k<3;++k) pos[k]+=n[k]*(depth+.01f);
+        }
+        // A squeezed body must not accept an unresolved contact. Also reject
+        // a push-out that jumps farther than a small substep from a free pose.
+        if (initiallyClear)
+        {
+            float actual[3]; Sub(pos,prev,actual);
+            if (Dot(actual,actual)>stride*stride*4.f ||
+                CapsuleContact(pos,r-.02f,half,cand,n,&depth))
+                memcpy(pos,prev,sizeof(prev));
+        }
+    }
+    if (ground) *ground=CapsuleGrounded(pos,r,half);
 }
 
 

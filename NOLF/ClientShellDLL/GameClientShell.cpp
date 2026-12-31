@@ -13,6 +13,9 @@
 #include "Stdafx.h"
 #include "GameClientShell.h"
 #include "ltshadowcamera.h"
+#ifdef __linux__
+#include "ltplayercamera.h"
+#endif
 #include "MsgIDs.h"
 #include "CommandIDs.h"
 #include "WeaponModel.h"
@@ -2628,6 +2631,31 @@ void CGameClientShell::UpdateCameraPosition()
 		{
 			GetPlayerHeadPosRot(vPos, m_rRotation);
 		}
+#ifdef __linux__
+        else if (!m_bSpectatorMode && !IsPlayerDead() && !m_bUsingExternalCamera &&
+                 !m_MoveMgr.GetVehicleMgr()->IsVehiclePhysics() &&
+                 !m_MoveMgr.IsBodyInLiquid() && !m_MoveMgr.IsBodyOnLadder() &&
+                 !IsFreeMovement(m_eCurContainerCode))
+        {
+            HOBJECT hMover=m_MoveMgr.GetObject();
+            LTVector centre, dims;
+            if (hMover && g_pPhysicsLT &&
+                g_pPhysicsLT->GetObjectDims(hMover,&dims)==LT_OK)
+            {
+                g_pLTClient->GetObjectPos(hMover,&centre);
+                const float c[3]={centre.x,centre.y,centre.z};
+                const float d[3]={dims.x,dims.y,dims.z};
+                float eye[3]={vPos.x,vPos.y,vPos.z};
+                if (LTPlayerCamera::Constrain(c,d,eye))
+                {
+                    if (getenv("LT_PLAYERCLIPTRACE"))
+                        printf("[PLAYERCLIP] eye y %.2f -> %.2f (body y %.2f, half-height %.2f)\n",
+                               vPos.y,eye[1],centre.y,dims.y);
+                    vPos.Init(eye[0],eye[1],eye[2]);
+                }
+            }
+        }
+#endif
 	}
 	else
 	{
@@ -4925,7 +4953,13 @@ void CGameClientShell::UpdateDuck()
 
     LTFLOAT fTime = g_pLTClient->GetTime();
 
-	if (m_dwPlayerFlags & BC_CFLG_DUCK)
+    LTBOOL bDuck = (m_dwPlayerFlags & BC_CFLG_DUCK) != 0;
+#ifdef __linux__
+    // Input release is not permission to stand. Keep the duck offset while
+    // the requested taller collider is still blocked by world geometry.
+    bDuck = bDuck || m_MoveMgr.IsStandExpansionBlocked();
+#endif
+    if (bDuck)
 	{
         m_bStartedDuckingUp = LTFALSE;
 

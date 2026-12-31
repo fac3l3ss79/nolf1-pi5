@@ -26,6 +26,9 @@
 #include "VarTrack.h"
 #include "VehicleMgr.h"
 #include "BankedList.h"
+#ifdef __linux__
+#include <cmath>
+#endif
 
 #define SPECTATOR_ACCELERATION			100000.0f
 #define MIN_ONGROUND_Y					-10000000.0f
@@ -1632,7 +1635,7 @@ void CMoveMgr::UpdatePushers()
 void CMoveMgr::UpdatePlayerAnimation()
 {
 	HOBJECT hClientObj;
-    uint32 modelAnim, curModelAnim, curFlags;
+    uint32 modelAnim = 0, curModelAnim, curFlags;
     LTVector oldDims, offset;
 
 	if (!(hClientObj = g_pLTClient->GetClientObject())) return;
@@ -1670,8 +1673,34 @@ void CMoveMgr::UpdatePlayerAnimation()
 
 		// Get our wanted dims.
 		oldDims = m_vWantedDims;
+#ifdef __linux__
+        // A missing/malformed animation bound must never collapse the
+        // physical player to a one-unit sphere during a stance transition.
+        LTVector wanted(0, 0, 0);
+        const LTRESULT dimsResult = g_pLTClient->Common()->GetModelAnimUserDims(
+            m_hObject, &wanted, modelAnim);
+        const auto validDims = [](const LTVector& d) {
+            return std::isfinite(d.x) && std::isfinite(d.y) && std::isfinite(d.z) &&
+                   d.x >= 4.f && d.y >= 4.f && d.z >= 4.f &&
+                   d.x <= 1024.f && d.y <= 1024.f && d.z <= 1024.f;
+        };
+        if (dimsResult == LT_OK && validDims(wanted))
+            m_vWantedDims = wanted;
+        else
+        {
+            LTVector current(0, 0, 0);
+            g_pPhysicsLT->GetObjectDims(m_hObject, &current);
+            // Retry the animation lookup next update instead of accepting
+            // an invalid size. Use standing dimensions only at initial spawn
+            // when neither the model nor the mover has usable dimensions yet.
+            if (validDims(current)) m_vWantedDims = current;
+            else if (!validDims(m_vWantedDims)) m_vWantedDims.Init(24.f, 53.f, 24.f);
+            m_bFirstAniUpdate = LTTRUE;
+        }
+#else
 		VEC_SET(m_vWantedDims, 1, 1, 1);
 		g_pLTClient->Common()->GetModelAnimUserDims(m_hObject, &m_vWantedDims, modelAnim);
+#endif
 
 		// Figure out a position offset.
 		VEC_INIT(offset);
@@ -1712,6 +1741,16 @@ LTBOOL CMoveMgr::AreDimsCorrect()
 		fabs(curDims.z-m_vWantedDims.z) < 0.1f;
 }
 
+#ifdef __linux__
+LTBOOL CMoveMgr::IsStandExpansionBlocked()
+{
+    LTVector dims;
+    return m_hObject && g_pPhysicsLT &&
+           g_pPhysicsLT->GetObjectDims(m_hObject,&dims)==LT_OK &&
+           m_vWantedDims.y>dims.y+.1f;
+}
+#endif
+
 // ----------------------------------------------------------------------- //
 //
 //	ROUTINE:	CMoveMgr::ResetDims
@@ -1722,6 +1761,15 @@ LTBOOL CMoveMgr::AreDimsCorrect()
 
 void CMoveMgr::ResetDims(LTVector *pOffset)
 {
+#ifdef __linux__
+    // The port's sphere mover cannot safely emulate LithTech's shrink,
+    // translate, regrow sequence. Resize atomically from the actual old
+    // dimensions (including retries after a blocked stand-up).
+    (void)pOffset;
+    g_pPhysicsLT->SetObjectDims(m_hObject, &m_vWantedDims,
+                              SETDIMS_PUSHOBJECTS | SETDIMS_KEEPFEET);
+    return;
+#endif
     LTVector smallDims, pos;
 
 	// Don't do stair stepping when we change the dims...

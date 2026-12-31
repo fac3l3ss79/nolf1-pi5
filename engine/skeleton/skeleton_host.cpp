@@ -805,12 +805,13 @@ public:
     }
     LTRESULT SetObjectDims(HOBJECT hObj, LTVector* pDims, uint32 flags) override
     {
-        (void)flags;
         if (!pDims) return LT_INVALIDPARAMS;
         const float d[3] = { pDims->x, pDims->y, pDims->z };
         if (getenv("LT_DIMSTRACE"))
             printf("[DIMS/C] SET obj %p -> (%.1f %.1f %.1f) flags 0x%x\n",
                    (void*)hObj, d[0], d[1], d[2], flags);
+        if (flags & SETDIMS_KEEPFEET)
+            return LTScene_ResizePlayer((void*)hObj, d) ? LT_OK : LT_ERROR;
         return LTScene_SetPhysDims((void*)hObj, d) ? LT_OK : LT_ERROR;
     }
     LTRESULT MoveObject(HOBJECT hObj, LTVector* pPos, uint32 flags) override

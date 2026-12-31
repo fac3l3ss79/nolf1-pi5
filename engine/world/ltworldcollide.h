@@ -95,6 +95,13 @@ public:
     void            MoveSphere(float* pPos3, const float* pDelta3,
                                float fRadius, bool* pbGround) const;
 
+    // Upright player capsule: segment half-length is measured between the
+    // two spherical cap centres. Kept separate from the server/AI sphere mover.
+    bool OverlapsCapsule(const float* pos, float radius, float halfSegment) const;
+    void MoveCapsule(float* pos, const float* delta, float radius,
+                     float halfSegment, bool* ground) const;
+    bool CapsuleGrounded(const float* pos, float radius, float halfSegment) const;
+
     // ...and WHAT IT HIT (5do): every push-out's normal in order (the first
     // kMaxNormals), and the LAST surface's polygon -- LTWorldPolyId, 0 for a
     // door triangle -- and contact point, as the donor's collision info keeps
@@ -150,6 +157,9 @@ private:
                               int* pLo3, int* pHi3) const;
     void            Gather(const float* pMin3, const float* pMax3,
                            std::vector<int>& out) const;
+
+    bool CapsuleContact(const float* pos, float radius, float halfSegment,
+                        std::vector<int>& candidates, float* normal, float* depth) const;
 
     // Deepest penetration of a sphere against one triangle. Returns false when
     // they do not touch.

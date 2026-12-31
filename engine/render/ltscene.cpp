@@ -25,6 +25,7 @@
 #include "ltworldrender.h"
 #include "ltlightcalibration.h"
 #include "ltworldcollide.h"
+#include "ltplayerresize.h"
 #include "ltconsole.h"
 #include "ltserverphysics.h"
 #include "ltserverbrush.h"
@@ -1821,6 +1822,36 @@ bool LTScene_SetPhysDims(void* hObj, const float* pD3)
     return true;
 }
 
+// Explicit stance resize only. Teleports and ordinary SetObjectDims retain
+// their original semantics. Never publish an intermediate tiny collider.
+bool LTScene_ResizePlayer(void* hObj, const float* pD3)
+{
+    LTSceneObject* p = Obj((HLOCALOBJ)hObj);
+    if (!p || !LTPlayerResize::Valid(pD3)) return false;
+    if (!LTPlayerResize::Valid(p->m_Dims))
+        return LTScene_SetPhysDims(hObj, pD3); // initial placement, not a stance change
+
+    const bool collide = LTWorldCollide_Ready() &&
+        (!(p->m_Flags & FLAG_GOTHRUWORLD) || LTScene_OldGoThruWorld());
+    float result[3];
+    if (!LTPlayerResize::TryResize(p->m_Pos, p->m_Dims, pD3, CentreSphere(),
+                                  collide ? LTGetWorldCollide() : nullptr, result))
+    {
+        if (getenv("LT_DIMSTRACE"))
+            printf("[DIMS/C] stance resize blocked; retaining current collider\n");
+        return false;
+    }
+
+    for (int k = 0; k < 3; ++k)
+    {
+        p->m_Pos[k] = result[k];
+        p->m_Dims[k] = pD3[k];
+    }
+    // Same physical bottom, so standing state and vertical velocity remain
+    // unchanged. The ordinary mover refreshes ground contact on its next move.
+    return true;
+}
+
 bool LTScene_GetOnGround(void* hObj)
 {
     LTSceneObject* p = Obj((HLOCALOBJ)hObj);
@@ -1834,7 +1865,10 @@ bool LTScene_GetGroundContact(void* hObj, float* pNormal3, float* pPoint3, unsig
 {
     LTSceneObject* p = Obj((HLOCALOBJ)hObj);
     if (!p || !LTWorldCollide_Ready()) return false;
-    const float fBottom = p->m_Pos[1] - p->m_Dims[1];
+    const float extent = (p->m_Flags2 & FLAG2_PLAYERCOLLIDE)
+        ? Radius(p->m_Dims) + SphereFeet(p->m_Dims, Radius(p->m_Dims))
+        : p->m_Dims[1];
+    const float fBottom = p->m_Pos[1] - extent;
     const float from[3] = { p->m_Pos[0], fBottom + 4.0f, p->m_Pos[2] };
     const float to[3]   = { p->m_Pos[0], fBottom - 24.0f, p->m_Pos[2] };
     float pt[3], n[3], t;
@@ -1966,6 +2000,33 @@ bool LTScene_MoveWithCollision(void* hObj, const float* pWant3, bool* pbGround)
                    LTServerPhys_GetStairHeight());
             fflush(stdout);
         }
+    }
+
+    // The local player is a single upright capsule, not independently
+    // resolved foot/head spheres. This also sweeps the entire body during
+    // stair lifts. Other movers and the explicit old-sphere mode are unchanged.
+    static const bool legacyPlayerMove = getenv("LT_LEGACYPLAYERMOVE") != nullptr;
+    if ((p->m_Flags2 & FLAG2_PLAYERCOLLIDE) && !CentreSphere() &&
+        !legacyPlayerMove && LTPlayerResize::Valid(p->m_Dims))
+    {
+        const float start[3]={p->m_Pos[0],p->m_Pos[1],p->m_Pos[2]};
+        const float delta[3]={pWant3[0]-start[0],pWant3[1]-start[1],pWant3[2]-start[2]};
+        const float stair=(p->m_Flags & FLAG_STAIRSTEP)?LTServerPhys_GetStairHeight():0.f;
+        bool ground=false;
+        LTPlayerResize::Move(*LTGetWorldCollide(),p->m_Pos,delta,p->m_Dims,
+                             p->m_bOnGround,stair,&ground);
+        p->m_bOnGround=ground;
+        if (pbGround) *pbGround=ground;
+        const double dx=p->m_Pos[0]-start[0],dy=p->m_Pos[1]-start[1],dz=p->m_Pos[2]-start[2];
+        const bool moved=dx!=0.0||dy!=0.0||dz!=0.0;
+        if (moved) { ++g_nCliMove; g_fCliDist+=sqrt(dx*dx+dy*dy+dz*dz); }
+        else ++g_nCliBlocked;
+        if (getenv("LT_PLAYERCLIPTRACE"))
+            printf("[PLAYERCLIP] dims=(%.1f %.1f %.1f) start=(%.2f %.2f %.2f) want=(%.2f %.2f %.2f) actual=(%.2f %.2f %.2f) ground=%d overlap=%d\n",
+                   p->m_Dims[0],p->m_Dims[1],p->m_Dims[2],start[0],start[1],start[2],
+                   pWant3[0],pWant3[1],pWant3[2],p->m_Pos[0],p->m_Pos[1],p->m_Pos[2],
+                   (int)ground,(int)LTGetWorldCollide()->OverlapsCapsule(p->m_Pos,r-.02f,SphereFeet(p->m_Dims,r)));
+        return moved;
     }
 
     // ⚠️ THE SPHERE IS SWEPT AT THE BOTTOM OF THE BOX, not at its centre.
