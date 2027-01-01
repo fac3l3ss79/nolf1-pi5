@@ -90,7 +90,15 @@ inline void Move(const CLTWorldCollide& col, float* pos, const float* delta,
                (delta[0]*delta[0]+delta[2]*delta[2]);
     };
     // Preserve wall sliding unless a step actually gains forward progress.
-    if (progress(pos)>=.95f) return;
+    if (progress(pos)>=.95f)
+    {
+        // A rounded foot sliding upward onto a narrow tread can already
+        // have made enough progress, yet fail the usual 45-degree contact
+        // normal test. Keep its actual walkable-face support while ascending.
+        if (ground && !*ground && pos[1]>start[1]+.02f &&
+            col.CapsuleStepSupport(pos,r,half)) *ground=true;
+        return;
+    }
     const float lift=VerticalTravel(col,start,stair,r,half);
     if (lift<stair-.02f) return; // the head/body hits an overhead obstacle
     float raised[3]={start[0],start[1]+lift,start[2]};
@@ -100,7 +108,11 @@ inline void Move(const CLTWorldCollide& col, float* pos, const float* delta,
         col.OverlapsCapsule(raised,r,half)) return;
     raised[1]+=VerticalTravel(col,raised,-(lift+1.f),r,half);
     // Don't use step assistance to hop over gaps or land on a wall edge.
-    if (!col.CapsuleGrounded(raised,r,half) ||
+    // The drop may stop at the very front of an open-backed tread; its
+    // radial contact normal can be steep even though the tread is flat.
+    // Accept that support only for an ascending, collision-free path.
+    if ((!col.CapsuleGrounded(raised,r,half) &&
+         !(raised[1]>start[1]+.02f && col.CapsuleStepSupport(raised,r,half))) ||
         col.OverlapsCapsule(raised,r-.02f,half)) return;
     for (int k=0;k<3;++k) pos[k]=raised[k];
     if (ground) *ground=true;

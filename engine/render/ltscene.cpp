@@ -1865,6 +1865,19 @@ bool LTScene_GetGroundContact(void* hObj, float* pNormal3, float* pPoint3, unsig
 {
     LTSceneObject* p = Obj((HLOCALOBJ)hObj);
     if (!p || !LTWorldCollide_Ready()) return false;
+    // Report the actual supporting tread rather than the centre ray's
+    // potentially unrelated lower floor/riser. CMoveMgr rejects normals
+    // steeper than 45 degrees, so this must agree with the step solver.
+    static const bool legacyPlayerMove = getenv("LT_LEGACYPLAYERMOVE") != nullptr;
+    if (p->m_bOnGround && (p->m_Flags2 & FLAG2_PLAYERCOLLIDE) &&
+        (p->m_Flags & FLAG_STAIRSTEP) && !CentreSphere() && !legacyPlayerMove &&
+        LTPlayerResize::Valid(p->m_Dims))
+    {
+        const float r = Radius(p->m_Dims);
+        if (LTGetWorldCollide()->CapsuleStepSupport(p->m_Pos,r,SphereFeet(p->m_Dims,r),
+                                                  pNormal3,pPoint3,pPoly))
+            return true;
+    }
     const float extent = (p->m_Flags2 & FLAG2_PLAYERCOLLIDE)
         ? Radius(p->m_Dims) + SphereFeet(p->m_Dims, Radius(p->m_Dims))
         : p->m_Dims[1];

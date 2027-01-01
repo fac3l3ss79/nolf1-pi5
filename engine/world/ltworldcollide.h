@@ -101,6 +101,11 @@ public:
     void MoveCapsule(float* pos, const float* delta, float radius,
                      float halfSegment, bool* ground) const;
     bool CapsuleGrounded(const float* pos, float radius, float halfSegment) const;
+    // A stair may support the rounded foot at the edge of a walkable face
+    // even when the point-to-sphere normal is steeper than the face itself.
+    bool CapsuleStepSupport(const float* pos, float radius, float halfSegment,
+                            float* normal = nullptr, float* point = nullptr,
+                            unsigned int* poly = nullptr) const;
 
     // ...and WHAT IT HIT (5do): every push-out's normal in order (the first
     // kMaxNormals), and the LAST surface's polygon -- LTWorldPolyId, 0 for a

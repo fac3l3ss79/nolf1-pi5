@@ -623,6 +623,50 @@ bool CLTWorldCollide::CapsuleGrounded(const float* pos, float r, float half) con
     return ground;
 }
 
+bool CLTWorldCollide::CapsuleStepSupport(const float* pos, float r, float half,
+                                        float* normal, float* point,
+                                        unsigned int* poly) const
+{
+    if (!m_bBuilt) return false;
+    const float foot[3]={pos[0],pos[1]-half,pos[2]};
+    const float reach=r+.75f;
+    float mn[3],mx[3];
+    for (int k=0;k<3;++k) { mn[k]=foot[k]-reach; mx[k]=foot[k]+reach; }
+    std::vector<int> cand; Gather(mn,mx,cand);
+    float best=reach*reach;
+    bool found=false;
+    const auto test=[&](const float* tri, unsigned int id) {
+        // Reject out-of-range brush triangles before closest-point math.
+        for(int k=0;k<3;++k)
+            if(std::min({tri[k],tri[k+3],tri[k+6]})>mx[k] ||
+               std::max({tri[k],tri[k+3],tri[k+6]})<mn[k]) return;
+        float q[3],d[3]; ClosestOnTri(foot,tri,tri+3,tri+6,q); Sub(foot,q,d);
+        const float len2=Dot(d,d);
+        // Only a nearby surface below the foot, not a wall or an underside.
+        // Require an upward component even at the edge of a stair tread.
+        constexpr float minEdgeUp=.15f;
+        if (len2>=best || d[1]<=0.f || d[1]*d[1]<minEdgeUp*minEdgeUp*len2) return;
+        float ab[3],ac[3]; Sub(tri+3,tri,ab); Sub(tri+6,tri,ac);
+        float n[3]={ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]};
+        const float len=sqrtf(Dot(n,n));
+        if (len<1e-6f || fabsf(n[1])<.707f*len) return;
+        const float scale=(n[1]<0.f?-1.f:1.f)/len;
+        for(int k=0;k<3;++k) n[k]*=scale;
+        if (Dot(n,d)<=0.f) return;
+        best=len2; found=true;
+        if (normal) memcpy(normal,n,sizeof(n));
+        if (point) memcpy(point,q,sizeof(q));
+        if (poly) *poly=id;
+    };
+    for(int i:cand)
+        if(!TriOff(i)) test(&m_Tris[(size_t)i*9], m_TriPoly[i]);
+    static const bool staticOnly=getenv("LT_STATICGROUND")!=nullptr;
+    if(!staticOnly)
+        for(size_t i=0;i+8<m_Dyn.size();i+=9)
+            test(&m_Dyn[i], i/9<m_DynPoly.size()?m_DynPoly[i/9]:0u);
+    return found;
+}
+
 void CLTWorldCollide::MoveCapsule(float* pos, const float* delta, float r,
                                  float half, bool* ground) const
 {

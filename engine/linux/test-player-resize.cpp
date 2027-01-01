@@ -32,8 +32,64 @@ static void quad(LTWorldModelHeader& m, const float (&p)[4][3])
 }
 static bool approx(float a, float b) { return std::fabs(a-b)<.08f; }
 static void copy(float* a,const float* b) { std::memcpy(a,b,3*sizeof(float)); }
+static void stairProbe(float rise, float run, float gap, float speed, bool standing, bool dynamic)
+{
+    CLTWorld w;
+    auto& models=const_cast<std::vector<LTWorldModelHeader>&>(w.GetModels());
+    LTWorldModelHeader m{}; m.m_sName="PhysicsBSP";m.m_bBodyParsed=true;
+    quad(m, {{-200,0,-100},{-200,0,100},{300,0,100},{300,0,-100}});
+    for(int i=0;i<8;++i) {
+        float x=i*run,y=(i+1)*rise, end=x+run-gap;
+        quad(m,{{x,y,-60},{x,y,60},{end,y,60},{end,y,-60}});
+        quad(m,{{x,y-3,-60},{x,y,-60},{x,y,60},{x,y-3,60}});
+        quad(m,{{x,y-3,-60},{end,y-3,-60},{end,y-3,60},{x,y-3,60}});
+    }
+    std::vector<float> triangles;
+    if(dynamic)
+    {
+        // Keep the ground static and submit the treads as moving brushes.
+        for(size_t i=1;i<m.m_Polys.size();++i)
+        {
+            const auto& v=m.m_Polys[i].m_Verts;
+            for(int idx : {0,1,2,0,2,3})
+            {
+                const auto& pt=m.m_Points[v[idx].m_nPoint].m_Pos;
+                triangles.insert(triangles.end(),pt,pt+3);
+            }
+        }
+        m.m_Polys.resize(1);
+    }
+    models.push_back(m); CLTWorldCollide c; c.Build(w);
+    if(dynamic) c.SetDynamic(triangles);
+    float d[]={24,standing?53.f:24.f,24},p[]={-40,d[1]+.01f,0};bool g=true;
+    int i=0;
+    for(;i<300 && p[0]<7*run+4;++i) {
+        float prev=p[0],delta[]={speed,g?0.f:-1.f,0};
+        LTPlayerResize::Move(c,p,delta,d,g,32,&g);
+        assert(g);
+        assert((p[0]-prev)/speed>=.90f);
+        if(!c.CapsuleGrounded(p,24.f,d[1]-24.f))
+        {
+            float n[3],point[3]; unsigned int poly=0;
+            assert(c.CapsuleStepSupport(p,24.f,d[1]-24.f,n,point,&poly));
+            assert(n[1]>=.707f && point[1]<p[1]-(d[1]-24.f));
+        }
+        assert(!c.OverlapsCapsule(p,23.98f,d[1]-24.f));
+    }
+    assert(p[0]>=7*run+4);
+    assert(p[1]>d[1]+7*rise);
+}
 int main()
 {
+    // Real frame-sized moves over a flight of discrete, open-backed treads.
+    // Avoid the previous false airborne frames and sub-10% forward motion.
+    for(float rise : {12.f,18.f,20.f,24.f})
+        for(float run : {16.f,20.f,32.f})
+            for(float speed : {2.f,5.f,12.f})
+                for(bool standing : {false,true})
+                    for(bool dynamic : {false,true})
+                        stairProbe(rise,run,5.f,speed,standing,dynamic);
+    puts("PASS: 144 open-backed stair flights, grounded and >=90% forward progress at every step");
     CLTWorld w;
     auto& models=const_cast<std::vector<LTWorldModelHeader>&>(w.GetModels());
     LTWorldModelHeader m{};
@@ -150,6 +206,16 @@ int main()
     float blockedStep[]={-40,24.01f,0};
     LTPlayerResize::Move(sc,blockedStep,stepAhead,duck,true,22,&ground);
     assert(blockedStep[0]<0 && !sc.OverlapsCapsule(blockedStep,23.98f,0.f));
+    // No false support from a wall, from below a tread, or across a gap.
+    float besideWall[]={76.01f,100.f,0};
+    assert(!c.CapsuleStepSupport(besideWall,24.f,29.f));
+    float underside[]={-120,40.5f,0};
+    assert(!c.CapsuleStepSupport(underside,24.f,0.f));
+    float unsupported[]={0,150.f,0};
+    assert(!c.CapsuleStepSupport(unsupported,24.f,29.f));
+    float jumping[]={-30,53.01f,0},jump[]={5,12,0};
+    LTPlayerResize::Move(c,jumping,jump,stand,true,32,&ground);
+    assert(!ground && approx(jumping[1],65.01f));
     // Eye height must stay inside the ACTUAL crouch shape even when the
     // game requests the standing eye, with enough near-plane clearance.
     float eye[]={0,65.01f,0};
