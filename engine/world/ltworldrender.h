@@ -1197,6 +1197,7 @@ private:
     bool                HasBlendedSurface(const LTWorldModelHeader& m) const;
 
     bool                IsTwoSidedBrush(const LTWorldModelHeader& m) const;
+    void                BuildLadderCull(const char* worldName);
     bool                Drawable(const LTWorldModelHeader& m) const;
     // ...and, per frame, whether the brush's OBJECT is visible right now
     // (ILTWorldModelXform::IsModelHidden). Every draw pass uses this one.
@@ -1285,6 +1286,7 @@ private:
     CLTFileMgr*                             m_pFileMgr;
     CLTWorld                                m_World;
     bool                                    m_bUnityLobby = false;
+    std::set<const LTWorldPoly*>             m_LadderTwoSided; // render only; rebuilt on load
     CLTPropTypes                            m_PropTypes;
     const LTWorldModelHeader*               m_pSky;
     // ⚠️ THE SKY'S OBJECTS (HANDOVER 5fd): every SkyPointer's (and

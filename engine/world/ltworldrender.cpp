@@ -11,6 +11,7 @@
 #include "lithtech.h"
 
 #include "ltworldrender.h"
+#include "ltladdercull.h"
 #include "ltskyfog.h"
 #include "ltworldcollide.h"
 #include "ltmodeldraw.h"
@@ -2533,6 +2534,80 @@ bool CLTWorldScene::IsTwoSidedBrush(const LTWorldModelHeader& m) const
             !strcasecmp(m.m_sName.c_str(), "RotatingWorldModel1"));
 }
 
+// A ladder can be a single alpha-tested card or individual narrow rungs.
+// Keep the original one-sided world rule for everything else. The actual
+// ladder asset names vary, so recognise named materials and use the authored
+// Ladder volume as a spatial constraint for unnamed materials. This is a
+// conservative visual heuristic, NOT a change to the physics/container.
+void CLTWorldScene::BuildLadderCull(const char* worldName)
+{
+    m_LadderTwoSided.clear();
+    if (getenv("LT_LEGACY_LADDER_CULL")) return;
+    const bool trace = getenv("LT_LADDER_CULL_TRACE") != nullptr;
+    const char* extraMaterials = getenv("LT_LADDER_CULL_TEXTURES");
+    const auto& models = m_World.GetModels();
+    std::vector<LTLadderCull::Box> volumes;
+    std::set<const LTWorldModelHeader*> ladderVolumes;
+    for (const auto& obj : m_World.GetObjects())
+    {
+        if (strcasecmp(obj.m_sType.c_str(), "Ladder") || !*obj.GetName()) continue;
+        for (const auto& model : models)
+        {
+            if (!model.m_bBodyParsed || LTIsMainWorldBSP(model) ||
+                strcasecmp(model.m_sName.c_str(), obj.GetName())) continue;
+            LTLadderCull::Box b{};
+            for (int k = 0; k < 3; ++k)
+            { b.lo[k] = model.m_Min[k]; b.hi[k] = model.m_Max[k]; }
+            if (!LTLadderCull::Valid(b)) continue;
+            volumes.push_back(b);
+            ladderVolumes.insert(&model);
+            if (trace) printf("[LADDER-CULL] volume %s: (%.1f %.1f %.1f)..(%.1f %.1f %.1f)\n",
+                              model.m_sName.c_str(), b.lo[0], b.lo[1], b.lo[2], b.hi[0], b.hi[1], b.hi[2]);
+        }
+    }
+
+    for (const auto& model : models)
+    {
+        if (!model.m_bBodyParsed || (model.m_nInfoFlags & kWIF_VISBSP) ||
+            IsSkyModel(&model) || ladderVolumes.count(&model)) continue;
+        for (const auto& poly : model.m_Polys)
+        {
+            if (poly.m_nSurface >= model.m_Surfaces.size() || m_MirrorOfPoly.count(&poly)) continue;
+            const auto& surface = model.m_Surfaces[poly.m_nSurface];
+            if (!LTLadderCull::SurfaceEligible(surface.m_nFlags) ||
+                surface.m_nTexture >= model.m_Textures.size()) continue;
+            const auto& material = model.m_Textures[surface.m_nTexture];
+            LTLadderCull::Box b;
+            if (!LTLadderCull::PolyBox(model, poly, b)) continue;
+            const bool named = LTLadderCull::NamedMaterial(material) ||
+                               LTLadderCull::ListedMaterial(material, extraMaterials);
+            bool nearby = false;
+            for (const auto& volume : volumes)
+                if (LTLadderCull::FitsVolume(b, volume)) { nearby = true; break; }
+            if (!nearby && !named) continue;
+            // Do not treat arbitrary opaque wall/floor polygons inside the
+            // climbing region as ladder cards. Authored alpha cutouts or
+            // narrow rung geometry qualify; named materials qualify directly.
+            const LT3DTexture* tex = nearby && !named ? GetTexture(material) : nullptr;
+            const bool cutout = tex && tex->m_bAlphaTest;
+            const bool rung = LTLadderCull::NarrowRung(b);
+            const bool selected = named || (nearby && (cutout || rung));
+            if (selected) m_LadderTwoSided.insert(&poly);
+            if (trace)
+                printf("[LADDER-CULL] %s | %s | %s | %.1f x %.1f x %.1f%s%s%s\n",
+                       model.m_sName.c_str(), material.c_str(), selected ? "two-sided" : "one-sided",
+                       b.hi[0]-b.lo[0], b.hi[1]-b.lo[1], b.hi[2]-b.lo[2],
+                       named?" named":"", cutout?" cutout":"", rung?" rung":"");
+        }
+    }
+    if (trace || !m_LadderTwoSided.empty())
+    {
+        printf("[LADDER-CULL] %s: %zu ladder volumes, %zu selected polygons\n",
+               worldName ? worldName : "", volumes.size(), m_LadderTwoSided.size());
+        fflush(stdout);
+    }
+}
+
 bool CLTWorldScene::SetSkyPanTexture(const char* name)
 {
     m_pSkyPanTexture = name && *name && m_bLoaded ? GetTexture(name) : nullptr;
@@ -2583,6 +2658,7 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
 {
     m_pFileMgr = pFileMgr;
     m_bUnityLobby = false;
+    m_LadderTwoSided.clear();
     m_bLoaded = false;
     m_pSky = 0;
     m_Static.m_bValid = false;      // rebuilt by the Metal pass; it frees the old buffer
@@ -2759,6 +2835,7 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
     BuildModelLights();
 
     BuildMirrors();
+    BuildLadderCull(pWorldName);
 
     BuildLightMapAtlas();
     BuildLightAnims();
@@ -5243,7 +5320,9 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         // d3d.ren's world loop (0x10066d62..82) skips the polygon otherwise,
         // before it even counts it as processed. Drawn two-sided, a fence
         // (a brush a unit thick, the mesh on both faces) showed two lattices.
-        if (bOneSided && sf.m_nPlane < M.m_Planes.size())
+        const bool ladderTwoSided = !bSkyModel && !m_LadderTwoSided.empty() &&
+                                    m_LadderTwoSided.count(&po) != 0;
+        if (bOneSided && !ladderTwoSided && sf.m_nPlane < M.m_Planes.size())
         {
             const LTWorldPlane& pl = M.m_Planes[sf.m_nPlane];
             if (pl.m_Normal[0] * fSideEye[0] + pl.m_Normal[1] * fSideEye[1]
@@ -5484,6 +5563,22 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
             {
                 pSink->Tri(pTex, wpos, tri);
                 ++st.m_nWorldTris;
+                // The static GPU cache uses hardware backface culling, so
+                // record the opposite winding ONLY for selected opaque ladder
+                // polygons and only when culling will actually be enabled.
+                // Both triangles retain the same polygon ID (PVS), UVs and
+                // baked lighting. Exactly one faces the eye in either view,
+                // including a mirrored reflection. The dynamic and blended
+                // paths already use the CPU plane test above, so never double
+                // submit them.
+                if (m_bRecordingStatic && ladderTwoSided && LTOneSidedWorld() &&
+                    !IsTwoSidedBrush(M) && !bTrans)
+                {
+                    std::swap(tri[1], tri[2]);
+                    for (int j = 0; j < 3; ++j) std::swap(wpos[1][j], wpos[2][j]);
+                    pSink->Tri(pTex, wpos, tri);
+                    ++st.m_nWorldTris;
+                }
                 continue;
             }
 
