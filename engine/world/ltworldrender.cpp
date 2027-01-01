@@ -12,6 +12,7 @@
 
 #include "ltworldrender.h"
 #include "ltladdercull.h"
+#include "ltworldpick.h"
 #include "ltskyfog.h"
 #include "ltworldcollide.h"
 #include "ltmodeldraw.h"
@@ -2545,6 +2546,27 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
     if (getenv("LT_LEGACY_LADDER_CULL")) return;
     const bool trace = getenv("LT_LADDER_CULL_TRACE") != nullptr;
     const char* extraMaterials = getenv("LT_LADDER_CULL_TEXTURES");
+    // Exact world-model-index:surface-index pairs from WORLD-PICK. This
+    // diagnostic is independent of name/proximity, including visible brushes
+    // which happen to be named as ladder containers. It never makes a hidden
+    // object visible or bypasses ordinary surface/sky/mirror eligibility.
+    std::set<std::pair<size_t,size_t>> extraSurfaces;
+    if (const char* list=getenv("LT_LADDER_CULL_SURFACES"))
+    {
+        std::string entries(list);
+        size_t start=0;
+        while (start<entries.size())
+        {
+            const size_t end=entries.find(',',start);
+            const std::string entry=entries.substr(start,end==std::string::npos?end:end-start);
+            size_t model=0,surface=0;
+            char tail=0;
+            if (sscanf(entry.c_str()," %zu:%zu %c",&model,&surface,&tail)==2)
+                extraSurfaces.emplace(model,surface);
+            if (end==std::string::npos) break;
+            start=end+1;
+        }
+    }
     const auto& models = m_World.GetModels();
     std::vector<LTLadderCull::Box> volumes;
     std::set<const LTWorldModelHeader*> ladderVolumes;
@@ -2569,17 +2591,25 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
     for (const auto& model : models)
     {
         if (!model.m_bBodyParsed || (model.m_nInfoFlags & kWIF_VISBSP) ||
-            IsSkyModel(&model) || ladderVolumes.count(&model)) continue;
+            IsSkyModel(&model)) continue;
+        const size_t modelIndex=static_cast<size_t>(&model-models.data());
+        const bool isVolume=ladderVolumes.count(&model)!=0;
+        if (isVolume && extraSurfaces.empty()) continue;
         for (const auto& poly : model.m_Polys)
         {
             if (poly.m_nSurface >= model.m_Surfaces.size() || m_MirrorOfPoly.count(&poly)) continue;
+            const bool forced=!extraSurfaces.empty() && extraSurfaces.count({modelIndex,poly.m_nSurface});
+            if (isVolume && !forced) continue;
             const auto& surface = model.m_Surfaces[poly.m_nSurface];
             if (!LTLadderCull::SurfaceEligible(surface.m_nFlags) ||
                 surface.m_nTexture >= model.m_Textures.size()) continue;
             const auto& material = model.m_Textures[surface.m_nTexture];
             LTLadderCull::Box b;
             if (!LTLadderCull::PolyBox(model, poly, b)) continue;
-            const bool named = LTLadderCull::NamedMaterial(material) ||
+            const bool confirmedCard = LTLadderCull::ConfirmedRungCard(
+                worldName ? worldName : "", model.m_sName, poly.m_nSurface,
+                material, surface.m_nFlags);
+            const bool named = forced || confirmedCard || LTLadderCull::NamedMaterial(material) ||
                                LTLadderCull::ListedMaterial(material, extraMaterials);
             bool nearby = false;
             for (const auto& volume : volumes)
@@ -2594,10 +2624,11 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
             const bool selected = named || (nearby && (cutout || rung));
             if (selected) m_LadderTwoSided.insert(&poly);
             if (trace)
-                printf("[LADDER-CULL] %s | %s | %s | %.1f x %.1f x %.1f%s%s%s\n",
+                printf("[LADDER-CULL] %s | %s | %s | %.1f x %.1f x %.1f%s%s%s%s\n",
                        model.m_sName.c_str(), material.c_str(), selected ? "two-sided" : "one-sided",
                        b.hi[0]-b.lo[0], b.hi[1]-b.lo[1], b.hi[2]-b.lo[2],
-                       named?" named":"", cutout?" cutout":"", rung?" rung":"");
+                       named?" named":"", cutout?" cutout":"", rung?" rung":"",
+                       confirmedCard?" confirmed-card":"");
         }
     }
     if (trace || !m_LadderTwoSided.empty())
@@ -2606,6 +2637,94 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
                worldName ? worldName : "", volumes.size(), m_LadderTwoSided.size());
         fflush(stdout);
     }
+}
+
+// Diagnose actual render polygons, including the ones a normal front-face
+// test would reject. A collision trace is not enough: a ladder can have a
+// separate collision brush and cutout/decorative polygons with no collision.
+void CLTWorldScene::TraceWorldPick(const float* eye, const float* at,
+                                 const ILTWorldModelXform* xform, const char* backend)
+{
+    static const bool enabled = getenv("LT_WORLD_PICK_TRACE") != nullptr;
+    if (!enabled || m_bReflecting || !eye || !at) return;
+    // Opt-in only. Max one trace every 0.75 seconds, never on a reflection.
+    using Clock = std::chrono::steady_clock;
+    static auto last = Clock::time_point{};
+    const auto now=Clock::now();
+    if (now-last<std::chrono::milliseconds(750)) return;
+    last=now;
+
+    float dir[3]={at[0]-eye[0],at[1]-eye[1],at[2]-eye[2]};
+    const float len=sqrtf(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]);
+    if (!(len>0.0001f) || !std::isfinite(len)) return;
+    for (float& d:dir) d/=len;
+    struct Hit
+    {
+        float distance, side;
+        size_t model, poly;
+        bool moved;
+    };
+    std::vector<Hit> hits;
+    const auto& models=m_World.GetModels();
+    for (size_t i=0;i<models.size();++i)
+    {
+        const auto& M=models[i];
+        if (!Drawable(M,xform) || IsSkyModel(&M)) continue;
+        float e[3]={eye[0],eye[1],eye[2]}, d[3]={dir[0],dir[1],dir[2]}, local[16];
+        const bool moved=xform && xform->GetModelTransform(M.m_sName,local);
+        if (moved)
+        {
+            // Moving world-model transforms are rigid, as in EyeInModel.
+            EyeInModel(eye,local,e);
+            for (int k=0;k<3;++k) d[k]=local[k]*dir[0]+local[4+k]*dir[1]+local[8+k]*dir[2];
+        }
+        for (size_t q=0;q<M.m_Polys.size();++q)
+        {
+            const auto& po=M.m_Polys[q];
+            if (po.m_nSurface>=M.m_Surfaces.size()) continue;
+            const auto& sf=M.m_Surfaces[po.m_nSurface];
+            if ((sf.m_nFlags & (kSURF_SKY|kSURF_INVISIBLE)) ||
+                sf.m_nTexture>=M.m_Textures.size()) continue;
+            float t;
+            if (!LTWorldPick::RayPoly(M,po,e,d,2048.0f,t)) continue;
+            float side=0;
+            if (sf.m_nPlane<M.m_Planes.size())
+            {
+                const auto& pl=M.m_Planes[sf.m_nPlane];
+                side=pl.m_Normal[0]*e[0]+pl.m_Normal[1]*e[1]+pl.m_Normal[2]*e[2]-pl.m_Dist;
+            }
+            hits.push_back({t,side,i,q,moved});
+        }
+    }
+    std::sort(hits.begin(),hits.end(),[](const Hit& a,const Hit& b)
+    {
+        if (a.distance!=b.distance) return a.distance<b.distance;
+        if (a.model!=b.model) return a.model<b.model;
+        return a.poly<b.poly;
+    });
+    printf("[WORLD-PICK] %s eye=(%.1f %.1f %.1f) dir=(%.4f %.4f %.4f) global-two-sided=%d hits=%zu\n",
+           backend,eye[0],eye[1],eye[2],dir[0],dir[1],dir[2],!LTOneSidedWorld(),hits.size());
+    // Print several hits, not just the first: a perforated texture can have
+    // a geometric intersection even at a texel that is transparent.
+    for (size_t h=0;h<hits.size() && h<8;++h)
+    {
+        const auto& hit=hits[h];
+        const auto& M=models[hit.model];
+        const auto& po=M.m_Polys[hit.poly];
+        const auto& sf=M.m_Surfaces[po.m_nSurface];
+        const auto& material=M.m_Textures[sf.m_nTexture];
+        const bool selected=m_LadderTwoSided.count(&po)!=0;
+        unsigned cached=0;
+        if (m_Static.m_bValid && hit.model<m_Static.m_Models.size())
+            for (const auto& run:m_Static.m_Models[hit.model].m_Runs)
+                cached+=static_cast<unsigned>(std::count(run.m_TriPoly.begin(),run.m_TriPoly.end(),
+                                                        static_cast<unsigned>(hit.poly)));
+        printf("[WORLD-PICK]   #%zu dist=%.2f model=%zu:%s poly=%zu surface=%u texture=%s side=%.2f flags=0x%08x selected=%d visible=%d moved=%d cached-tris=%u\n",
+               h+1,hit.distance,hit.model,M.m_sName.c_str(),hit.poly,
+               unsigned(po.m_nSurface),material.c_str(),hit.side,sf.m_nFlags,
+               int(selected),int(PolyVisible(M,hit.poly)),int(hit.moved),cached);
+    }
+    fflush(stdout);
 }
 
 bool CLTWorldScene::SetSkyPanTexture(const char* name)
@@ -7080,6 +7199,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     // never be looked at. A reflection pass returns at once from this (it
     // never culls), so the state is always the main view's.
     UpdateVisCull(pEye3, pXform);
+    TraceWorldPick(pEye3, pAt3, pXform, "software");
 
     // ---- pass 0: MIRRORS (HANDOVER 5de) ---------------------------------- //
     //

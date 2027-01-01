@@ -14,6 +14,23 @@ int main()
     assert(!ListedMaterial("Tex/Trans/MT123.DTX", "mt12.dtx,123.dtx"));
     assert(!ListedMaterial("Tex/Trans/MT123.DTX", nullptr));
 
+    // Actual reported surface flags; asset-free positive and negative checks.
+    const std::string w = "Worlds\\m06s01";
+    const std::string m = "TranslucentWorldModel28";
+    const std::string tex = "Tex\\Trans\\TransMt01\\TrMt0049.dtx";
+    const unsigned trans = 0x1089;
+    assert(ConfirmedRungCard(w,m,1,tex,trans));
+    assert(ConfirmedRungCard("WORLDS/M06S01.DAT","TRANSLUCENTWORLDMODEL28",
+                             1,"TEX/TRANS/TRANSMT01/TRMT0049.DTX",trans));
+    assert(!ConfirmedRungCard("Worlds/m06s02",m,1,tex,trans));
+    assert(!ConfirmedRungCard(w,"TranslucentWorldModel29",1,tex,trans));
+    assert(!ConfirmedRungCard(w,m,0,tex,trans));
+    assert(!ConfirmedRungCard(w,m,1,"Tex/Metal/Mt0110.dtx",trans));
+    assert(!ConfirmedRungCard(w,m,1,"Tex/Other/TrMt0049.dtx",trans));
+    assert(!ConfirmedRungCard(w,m,1,tex,0x1081));
+    assert(!ConfirmedRungCard(w,m,1,tex,trans | (1u<<2)));
+    assert(!ConfirmedRungCard(w,m,1,tex,trans | (1u<<4)));
+
     const Box volume = {{-24,0,-12},{24,160,12}};
     const Box rung = {{-20,48,16},{20,54,18}};
     const Box card = {{-20,0,16},{20,160,16}};
@@ -46,5 +63,5 @@ int main()
     assert(!PolyBox(model,poly,b));
     poly.m_Verts.resize(2);
     assert(!PolyBox(model,poly,b));
-    puts("PASS: named ladder materials, spatial containment, narrow rungs, exclusions and malformed polygons");
+    puts("PASS: named ladder materials, confirmed translucent rung card, spatial containment, narrow rungs, exclusions and malformed polygons");
 }

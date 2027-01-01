@@ -1198,6 +1198,8 @@ private:
 
     bool                IsTwoSidedBrush(const LTWorldModelHeader& m) const;
     void                BuildLadderCull(const char* worldName);
+    void                TraceWorldPick(const float* eye, const float* at,
+                                       const ILTWorldModelXform* xform, const char* backend);
     bool                Drawable(const LTWorldModelHeader& m) const;
     // ...and, per frame, whether the brush's OBJECT is visible right now
     // (ILTWorldModelXform::IsModelHidden). Every draw pass uses this one.

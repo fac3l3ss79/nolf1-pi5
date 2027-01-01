@@ -725,6 +725,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     // rule: BEFORE the mirrors, which drop one the leaf cannot see (5fk). A
     // reflection pass returns at once from this (it never culls).
     UpdateVisCull(pEye3, pXform);
+    TraceWorldPick(pEye3, pAt3, pXform, "GPU");
 
     // ---- pass 0: MIRRORS (HANDOVER 5de) -------------------------------- //
     //

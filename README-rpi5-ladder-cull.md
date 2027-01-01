@@ -10,6 +10,15 @@ qualify. Sky, invisible surfaces, mirror polygons, and the actual invisible
 Ladder volumes are excluded. This is a conservative heuristic, not an
 assertion about the original level's actual texture names.
 
+The confirmed fire-escape rung card in Worlds\\m06s01 is also selected by
+default. The in-game WORLD-PICK trace identified model
+TranslucentWorldModel28, surface 1, with material
+Tex\\Trans\\TransMt01\\TrMt0049.dtx and the transparent surface flag.
+The isolated 129:1 override restored the rungs from both sides in gameplay.
+The default exception checks the level, named model, surface, full material
+path and transparency flag, rather than relying on model ordinal 129.
+Other transparent materials and levels do not receive this exception.
+
 The CPU world draw bypasses its plane test for selected polygons. The cached
 opaque GPU draw records an additional opposite-winding triangle only while
 hardware backface culling is enabled. Both share the original polygon ID
@@ -33,3 +42,31 @@ Asset-free classifier test:
     /tmp/test-ladder-cull
 
 The actual game's geometry and V3D runtime need a separate in-game check.
+
+## Crosshair diagnostic
+
+If a material-name override does not restore a missing surface, enable the
+known working two-sided mode and aim directly at the visible surface from
+the side on which it previously disappeared:
+
+    LT_TWOSIDEDWORLD=1 LT_WORLD_PICK_TRACE=1 ./run-rpi5.sh "/path/to/NOLF GOTY" 2>&1 | tee ~/nolf-world-pick.log
+
+Hold the crosshair on a rung for several seconds. The shared software/GPU
+probe reports the closest eight world polygon fan intersections (including
+backfaces, before plane culling), their exact material, model and surface
+indices, signed plane distance, selective-cull membership, PVS visibility
+and cached triangle count. A texture containing transparent pixels can
+intersect geometrically even at a transparent texel, so aim at a solid
+visible portion. The probe does not test texture alpha or model meshes.
+
+One can then test exact world-model-index:surface-index pairs from the log
+using LT_LADDER_CULL_SURFACES (comma separated). This explicit diagnostic
+takes precedence over the climbing-volume name/proximity heuristics, but
+does not bypass normal surface eligibility or hidden-object handling.
+Use only for the level where the indices were reported.
+
+The default rendering path is otherwise unchanged; no picks are performed
+unless the trace flag is set. Run the independent ray/fan test with:
+
+    c++ -std=c++17 engine/linux/test-world-pick.cpp -o /tmp/test-world-pick
+    /tmp/test-world-pick

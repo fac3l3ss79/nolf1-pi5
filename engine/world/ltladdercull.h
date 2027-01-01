@@ -9,14 +9,20 @@
 
 namespace LTLadderCull
 {
-    // Match the material basename, not arbitrary parent directories.
-    inline std::string MaterialName(std::string path)
+    inline std::string CanonicalPath(std::string path)
     {
         for (char& ch : path)
         {
             if (ch == '\\') ch = '/';
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         }
+        return path;
+    }
+
+    // Match the material basename, not arbitrary parent directories.
+    inline std::string MaterialName(std::string path)
+    {
+        path = CanonicalPath(path);
         const size_t slash = path.find_last_of('/');
         return slash == std::string::npos ? path : path.substr(slash + 1);
     }
@@ -115,6 +121,22 @@ namespace LTLadderCull
     inline bool SurfaceEligible(unsigned flags)
     {
         return !(flags & ((1u << 2) | (1u << 4))); // invisible / sky
+    }
+
+    // Confirmed by the WORLD-PICK trace and the isolated 129:1 in-game test.
+    // Scope the exception to the actual rung card, not all transparent
+    // metal materials (the latter would double-render some fence brushes).
+    // Use the model name rather than its ordinal, which can vary by build.
+    inline bool ConfirmedRungCard(const std::string& world,
+                                  const std::string& model, size_t surface,
+                                  const std::string& material, unsigned flags)
+    {
+        if (surface != 1 || !(flags & (1u << 3)) || !SurfaceEligible(flags))
+            return false;
+        const std::string level = MaterialName(world);
+        return (level == "m06s01" || level == "m06s01.dat") &&
+               CanonicalPath(model) == "translucentworldmodel28" &&
+               CanonicalPath(material) == "tex/trans/transmt01/trmt0049.dtx";
     }
 }
 #endif
