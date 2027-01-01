@@ -155,6 +155,7 @@ namespace LTModelDraw
         struct Local { float pos[3]; float quat[4]; };
         std::vector<Local> nodes;
         bool includesLayers = false;
+        bool easeLargeOrigin = false;
         float origin[3] = {0.0f, 0.0f, 0.0f};
     };
 
@@ -182,12 +183,14 @@ namespace LTModelDraw
         float originDistance = 0.0f;
         float maxNodeDistance = 0.0f;
         unsigned int maxNode = 0;
+        float maxNodeAngleDegrees = 0.0f;
+        unsigned int maxAngleNode = 0;
     };
     bool MeasureTransitionMotion(const LTModelPose& before, const LTModelPose& after,
                                  const float* oldOrigin, const float* newOrigin,
                                  float originSign, TransitionMotion& result);
     float AdaptiveCinematicFade(float baseSeconds, float actorHeight,
-                                const TransitionMotion& motion);
+                                const TransitionMotion& motion, float clipSeconds);
 
     bool    BuildPoseSpan(const CLTABCModel& model, unsigned int nAnim,
                           unsigned int nKey0, unsigned int nKey1, float fFrac,

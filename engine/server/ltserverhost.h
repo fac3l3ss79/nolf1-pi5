@@ -262,6 +262,8 @@ void            LTServerHost_ProbeCharacters(bool bReset, int* pAlive, int* pMov
 // world renderer at the same place, which is enough to SEE a cinematic and not
 // enough to claim the game is rendering one. Do not mistake one for the other.
 bool            LTServerHost_GetLiveCameraTransform(float* pPos3, float* pQuat4);
+// Presentation-only first-shot gate; false unless explicitly enabled.
+bool            LTServerHost_HoldCinematicPresentation(bool previous3D, bool current3D);
 
 // ⚠️ THE ONE CLIENT'S HANDLE. The client half needs it to address the server,
 // and it must be the SAME value the server handed the game in OnAddClient --

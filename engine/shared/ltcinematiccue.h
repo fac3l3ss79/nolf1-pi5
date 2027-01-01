@@ -1,5 +1,6 @@
-// Cinematic relocation/animation cue coordination. The explicit rule and
-// conservative automatic recognition are opt-in. No visibility override.
+// Cinematic relocation/animation cue coordination. The explicit rule is
+// opt-in; the tested bidirectional automatic recognition is on by default.
+// No visibility override.
 #pragma once
 
 #include <algorithm>
@@ -61,10 +62,23 @@ namespace LTCinematicCue
     enum class AutoMode { Off, Observe, Apply };
     inline AutoMode ParseAuto(const char* value)
     {
-        if (!value) return AutoMode::Off;
+        if (!value) return AutoMode::Apply;
         if (Equal(value, "1")) return AutoMode::Apply;
         if (Equal(value, "trace")) return AutoMode::Observe;
         return AutoMode::Off;
+    }
+
+    // Extended matching stays on by default. First-camera deferral is
+    // separately opt-in: an unpaired placement must not miss the first shot.
+    inline bool DefaultEnabled(const char* value)
+    {
+        return !value || Equal(value, "1");
+    }
+
+    inline bool FirstShotEnabled(AutoMode mode, const char* value)
+    {
+        return mode == AutoMode::Observe ||
+            (mode == AutoMode::Apply && value && Equal(value, "1"));
     }
 
     // Only atomic, named teleport commands; no coordinates, compound

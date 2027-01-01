@@ -11,6 +11,8 @@
 
 #include "ltserverhost.h"
 #include "ltanimtimeline.h"
+#include "ltcinematicentrance.h"
+#include <chrono>
 #include "ltserverobjects.h"
 #include "ltserverphysics.h"
 #include "ltserverbrush.h"
@@ -38,6 +40,7 @@
 #include "ltscene.h"
 #include "ltworldrender.h"
 #include <algorithm>
+#include <cmath>
 #include "ltfilemgr.h"
 #include "iltstream.h"
 
@@ -58,6 +61,7 @@
 #include <string>
 #include <map>
 #include <set>
+#include <deque>
 
 // See LTServerHost_SetWorldClosingHook.
 static LTServerWorldClosingFn g_pWorldClosing = 0;
@@ -1279,6 +1283,68 @@ namespace
         fflush(stdout);
     }
 
+    static bool LTHost_CineA1Trace()
+    {
+        static const char* v = getenv("LT_CINEA1_TRACE");
+        return v && !strcmp(v, "1");
+    }
+
+    // A2 and A4b are validated defaults. An explicit 0 restores the
+    // old behaviour for comparisons; A3 remains separately opt-in.
+    static bool LTHost_CineA2Adaptive()
+    {
+        static const bool enabled = LTCinematicCue::DefaultEnabled(getenv("LT_CINEADAPTIVE"));
+        return enabled;
+    }
+
+    static bool LTHost_CineA4b()
+    {
+        static const bool enabled = LTCinematicCue::DefaultEnabled(getenv("LT_CINEA4B"));
+        return enabled;
+    }
+
+    static bool LTHost_CineA3()
+    {
+        static const char* v = getenv("LT_CINEA3");
+        return v && !strcmp(v, "1");
+    }
+
+    static bool LTHost_CineActor(const SRec* p)
+    {
+        return p && p->m_pClass && ClassIsA(p->m_pClass, "CCharacter") &&
+            !ClassIsA(p->m_pClass, "CPlayerObj");
+    }
+
+    // Bounded pre-roll: events before the first live camera are often the
+    // important ones. Do not retain or dereference object handles here.
+    struct CineA1Event { float time; std::string text; };
+    static std::deque<CineA1Event> g_CineA1Events;
+    static unsigned long long g_CineA1Frame = 0;
+    static void LTHost_CineA1Event(const char* fmt, ...)
+    {
+        if (!LTHost_CineA1Trace()) return;
+        char msg[1024], line[1200];
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(msg, sizeof(msg), fmt, args);
+        va_end(args);
+        snprintf(line, sizeof(line), "[CINEA1] frame=%llu t=%.3f %s",
+                 g_CineA1Frame, g_fServerTime, msg);
+        if (LTServerHost_GetLiveCameraTransform(nullptr, nullptr))
+        {
+            printf("%s\n", line);
+            fflush(stdout);
+        }
+        else
+        {
+            while (!g_CineA1Events.empty() &&
+                   (g_CineA1Events.size() >= 256 ||
+                    g_fServerTime-g_CineA1Events.front().time > 0.75f))
+                g_CineA1Events.pop_front();
+            g_CineA1Events.push_back({g_fServerTime, line});
+        }
+    }
+
     LTRESULT LTHost_TeleportObject(HOBJECT h, LTVector* pPos)
     {
         SRec* p = CLTServerObjects::FromHandle(h);
@@ -1324,6 +1390,13 @@ namespace
                        p->m_Pos[0], p->m_Pos[1], p->m_Pos[2], to[0], to[1], to[2]);
                 fflush(stdout);
             }
+        }
+        if (LTHost_CineA1Trace() && LTHost_CineActor(p))
+        {
+            const float distance = std::hypot(to[0]-p->m_Pos[0], to[1]-p->m_Pos[1], to[2]-p->m_Pos[2]);
+            if (distance > std::max(16.0f, p->m_Dims[1]*0.5f))
+                LTHost_CineA1Event("teleport-request actor='%s' record=%p distance=%.1f from=(%.1f %.1f %.1f) to=(%.1f %.1f %.1f)",
+                    p->m_sName.c_str(), (void*)p, distance, p->m_Pos[0], p->m_Pos[1], p->m_Pos[2], to[0], to[1], to[2]);
         }
         LTServerPhys_TeleportTo((void*)h, to);
         return LT_OK;
@@ -1791,19 +1864,319 @@ namespace
 
     void LTHost_LayersFor(const SRec* p, std::vector<LTDynamicLayer>& out);
 
-    static bool LTHost_CinematicSmoothing(const SRec* p)
+    static bool LTHost_CinematicEligible(const SRec* p)
     {
         static const bool off = getenv("LT_NOCINEANIMSMOOTH") ||
             getenv("LT_NOANIMBLEND") || getenv("LT_LEGACYANIMFADE");
-        return !off && !LTHost_CrossFadeOff() && p &&
-            (p->m_Flags & FLAG_ANIMTRANSITION) &&
-            ClassIsA(p->m_pClass, "CCharacter") &&
-            !ClassIsA(p->m_pClass, "CPlayerObj") &&
+        return !off && !LTHost_CrossFadeOff() && LTHost_CineActor(p) &&
+            (p->m_Flags & FLAG_ANIMTRANSITION);
+    }
+
+    static bool LTHost_CinematicSmoothing(const SRec* p)
+    {
+        return LTHost_CinematicEligible(p) &&
             LTServerHost_GetLiveCameraTransform(nullptr, nullptr);
     }
 
-    // Explicit overrides remain available; automatic mode is opt-in and
-    // uses only actual game messages, never visibility flags or guessed roots.
+    struct CineA1Actor
+    {
+        const BaseClass* game = nullptr;
+        std::string name, model;
+        float pos[3]{}, rot[4]{};
+        float height = 0, start = 0, elapsed = 0;
+        int anim = -1;
+        bool visible = false, looping = false;
+        unsigned alpha = 0;
+    };
+    static CineA1Actor LTHost_CineActorState(const SRec* p)
+    {
+        CineA1Actor a;
+        a.game = p->m_pGame; a.name = p->m_sName; a.model = p->m_sFilename;
+        std::copy(p->m_Pos, p->m_Pos+3, a.pos);
+        std::copy(p->m_Rot, p->m_Rot+4, a.rot);
+        a.height = 2.0f*p->m_Dims[1]; a.start = p->m_fAnimStart;
+        a.elapsed = std::max(0.0f, LTHost_MainAnimNow(p)-a.start);
+        a.anim = p->m_nAnim; a.alpha = p->m_Color[3];
+        a.looping = p->m_bAnimLooping;
+        a.visible = (p->m_Flags & FLAG_VISIBLE) && a.alpha != 0;
+        return a;
+    }
+    static bool LTHost_CineSameActor(const CineA1Actor& a, const CineA1Actor& b)
+    {
+        return a.game == b.game && a.name == b.name && a.model == b.model;
+    }
+    static float LTHost_CineDistance(const CineA1Actor& a, const CineA1Actor& b)
+    {
+        return std::hypot(a.pos[0]-b.pos[0], a.pos[1]-b.pos[1], a.pos[2]-b.pos[2]);
+    }
+    static bool LTHost_CineStablePlacement(const CineA1Actor& a, const CineA1Actor& b, float tolerance = 0.05f)
+    {
+        // Quaternion sign does not change orientation. Reject a scripted
+        // change of facing as well as a positional/visibility change.
+        float dot = 0, aa = 0, bb = 0;
+        for (int k = 0; k < 4; ++k)
+        {
+            dot += a.rot[k]*b.rot[k]; aa += a.rot[k]*a.rot[k]; bb += b.rot[k]*b.rot[k];
+        }
+        return LTHost_CineSameActor(a, b) && a.visible && b.visible && a.alpha == b.alpha &&
+            aa > 0.0f && bb > 0.0f && std::fabs(dot)/std::sqrt(aa*bb) >= 0.99f &&
+            LTHost_CineDistance(a, b) <= std::max(2.0f, a.height*tolerance);
+    }
+    static std::map<const SRec*, CineA1Actor> g_CineA1Last, g_CineA2Before;
+    static const SRec* g_CineA1Camera = nullptr;
+    static std::string g_CineA1CameraName;
+    static bool g_CineA2Frame = false;
+    struct CineA2Candidate
+    {
+        CineA1Actor actor;
+        int oldAnim, newAnim;
+        float start, duration;
+        std::shared_ptr<const LTModelDraw::TransitionPose> snapshot;
+    };
+    static std::map<SRec*, CineA2Candidate> g_CineA2Pending;
+
+    static const SRec* LTHost_CineLiveCamera()
+    {
+        // Match the existing live-camera selection, without changing it.
+        for (unsigned i = 0; i < g_Objects.ObjectCount(); ++i)
+        {
+            const SRec* p = g_Objects.RecordAt(i);
+            if (p && !p->m_bDead && (p->m_UserFlags & (1u<<5)) &&
+                p->m_pClass && p->m_pClass->m_ClassName &&
+                !strcmp(p->m_pClass->m_ClassName, "Camera")) return p;
+        }
+        return nullptr;
+    }
+
+    // A4b is armed only by a real first-camera activation with a relocated,
+    // already completed non-looping clip. The actual host must confirm that
+    // it withheld the frame before the old-pose fade can be discarded.
+    static LTCinematicEntrance::Gate g_CineA4bGate;
+    static const SRec* g_CineA4bCamera = nullptr;
+    static const BaseClass* g_CineA4bCameraGame = nullptr;
+    static std::string g_CineA4bCameraName;
+    static std::map<const SRec*, CineA1Actor> g_CineA4bActors, g_CineA3Before;
+    static bool g_CineA4bFirstTick = false;
+
+    static double LTHost_CineWallTime()
+    {
+        return std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    static void LTHost_CineA4bClear(const char* reason)
+    {
+        if (g_CineA4bGate.active && LTHost_CineA1Trace())
+            LTHost_CineA1Event("A4b release reason=%s held=%d", reason, int(g_CineA4bGate.held));
+        g_CineA4bGate.Clear();
+        g_CineA4bActors.clear();
+        g_CineA4bCamera = nullptr; g_CineA4bCameraGame = nullptr;
+        g_CineA4bCameraName.clear();
+    }
+
+    static bool LTHost_CineA4bValid(const SRec* camera)
+    {
+        return camera && camera == g_CineA4bCamera &&
+            camera->m_pGame == g_CineA4bCameraGame &&
+            camera->m_sName == g_CineA4bCameraName &&
+            g_CineA4bGate.Within(g_fServerTime, LTHost_CineWallTime());
+    }
+
+    static bool LTHost_CineA4bStillParked()
+    {
+        if (g_CineA4bActors.empty()) return false;
+        for (const auto& entry : g_CineA4bActors)
+        {
+            const SRec* p = entry.first;
+            const auto& placed = entry.second;
+            if (!g_Objects.IsLive(p) || p->m_bDead ||
+                !LTHost_CinematicEligible(p) || p->m_CinematicCue.Active() ||
+                p->m_nAnim != placed.anim || p->m_fAnimStart != placed.start ||
+                p->m_fAnimPausedAt >= 0.0f || p->m_bAnimLooping ||
+                !LTHost_CineStablePlacement(LTHost_CineActorState(p), placed, 0.25f))
+                return false;
+        }
+        return true;
+    }
+
+    static void LTHost_CineA4bArm(const SRec* camera)
+    {
+        if (!g_CineA4bFirstTick || !camera) return;
+        const auto cp = LTCinematicCue::Position(camera->m_Pos);
+        const auto cf = LTCinematicCue::Forward(camera->m_Rot);
+        for (const auto& entry : g_CineA2Before)
+        {
+            const SRec* p = entry.first;
+            const auto& old = entry.second;
+            if (!g_Objects.IsLive(p) || p->m_bDead ||
+                !LTHost_CinematicEligible(p) || p->m_CinematicCue.Active() ||
+                old.looping || old.anim < 0 || p->m_fAnimPausedAt >= 0.0f) continue;
+            const auto placed = LTHost_CineActorState(p);
+            if (!LTHost_CineSameActor(old, placed) || !placed.visible ||
+                old.alpha != placed.alpha || old.anim != placed.anim ||
+                old.start != placed.start || placed.looping) continue;
+            // Do the cheap spatial checks before looking up clip length.
+            if (LTHost_CineDistance(old, placed) < std::max(256.0f, placed.height*4.0f)) continue;
+            const int length = LTScene_GetAnimLengthForFile(p->m_sFilename.c_str(), old.anim);
+            if (!LTCinematicEntrance::FirstShotCandidate(
+                    LTCinematicCue::Position(old.pos), LTCinematicCue::Position(placed.pos),
+                    cp, cf, placed.height, old.looping, length, old.elapsed*1000.0)) continue;
+            g_CineA4bActors.emplace(p, placed);
+            LTHost_CineA1Event("A4b candidate actor='%s' oldClip=%d moved=%.1f",
+                p->m_sName.c_str(), old.anim, LTHost_CineDistance(old, placed));
+        }
+        if (g_CineA4bActors.empty()) return;
+        g_CineA4bCamera = camera; g_CineA4bCameraGame = camera->m_pGame;
+        g_CineA4bCameraName = camera->m_sName;
+        g_CineA4bGate.Arm(g_fServerTime, LTHost_CineWallTime());
+    }
+
+    static void LTHost_CineReset()
+    {
+        g_CineA1Events.clear(); g_CineA1Last.clear();
+        g_CineA1Camera = nullptr; g_CineA1CameraName.clear();
+        g_CineA2Frame = false; g_CineA2Before.clear(); g_CineA2Pending.clear();
+        LTHost_CineA4bClear("world-reset"); g_CineA4bFirstTick = false; g_CineA3Before.clear();
+    }
+
+    static void LTHost_CineBeginFrame()
+    {
+        if (!LTHost_CineA1Trace() && !LTHost_CineA2Adaptive() &&
+            !LTHost_CineA4b() && !LTHost_CineA3()) return;
+        ++g_CineA1Frame;
+        g_CineA2Pending.clear(); g_CineA2Before.clear();
+        // Look only at actors already present and visible before the first
+        // camera of this tick. Never defer gameplay or hide a new actor.
+        const auto* camera = LTHost_CineLiveCamera();
+        if (g_CineA4bGate.active && !LTHost_CineA4bValid(camera))
+            LTHost_CineA4bClear("camera/deadline");
+        g_CineA2Frame = (LTHost_CineA2Adaptive() || LTHost_CineA1Trace()) && !camera;
+        g_CineA4bFirstTick = LTHost_CineA4b() && !camera;
+        g_CineA3Before.clear();
+        const bool a3 = LTHost_CineA3() && camera;
+        if (!g_CineA2Frame && !g_CineA4bFirstTick && !a3) return;
+        for (unsigned i = 0; i < g_Objects.ObjectCount(); ++i)
+        {
+            const SRec* p = g_Objects.RecordAt(i);
+            if (p && !p->m_bDead && LTHost_CinematicEligible(p) &&
+                (p->m_Flags & FLAG_VISIBLE) && p->m_Color[3])
+            {
+                if (a3) g_CineA3Before.emplace(p, LTHost_CineActorState(p));
+                else g_CineA2Before.emplace(p, LTHost_CineActorState(p));
+            }
+        }
+    }
+
+    static void LTHost_CineEndFrame()
+    {
+        if (!LTHost_CineA1Trace() && !LTHost_CineA2Adaptive() &&
+            !LTHost_CineA4b() && !LTHost_CineA3()) return;
+        const SRec* camera = LTHost_CineLiveCamera();
+        if (g_CineA4bGate.active)
+        {
+            if (!LTHost_CineA4bValid(camera)) LTHost_CineA4bClear("camera/deadline");
+            else if (!LTHost_CineA4bStillParked()) LTHost_CineA4bClear("candidate-changed");
+        }
+        LTHost_CineA4bArm(camera);
+        g_CineA4bFirstTick = false;
+        if (g_CineA2Frame && camera)
+        {
+            for (const auto& entry : g_CineA2Pending)
+            {
+                SRec* p = entry.first;
+                const auto& c = entry.second;
+                if (!g_Objects.IsLive(p) || !LTHost_CinematicEligible(p) ||
+                    p->m_nAnim != c.newAnim || p->m_fAnimStart != c.start ||
+                    p->m_nBlendAnim >= 0 || p->m_fAnimPausedAt >= 0.0f ||
+                    p->m_CinematicCue.Active()) continue;
+                const auto a = LTHost_CineActorState(p);
+                if (!LTHost_CineStablePlacement(a, c.actor)) continue;
+                // The camera is now committed, the actor has not relocated,
+                // and the selected clip still owns its original start time.
+                // Publish only a visual snapshot, not a delayed animation.
+                p->m_nBlendAnim = c.oldAnim;
+                p->m_nBlendKey = 0;
+                p->m_pBlendSnapshot = c.snapshot;
+                p->m_fBlendSec = c.duration;
+                p->m_fBlendEnd = LTHost_MainAnimNow(p) + c.duration;
+                LTHost_CineA1Event("first-camera-fade actor='%s' record=%p clip=%d visual=%.0fms",
+                    p->m_sName.c_str(), (void*)p, c.newAnim, c.duration*1000.0f);
+            }
+        }
+        g_CineA2Frame = false; g_CineA2Pending.clear(); g_CineA2Before.clear();
+        if (!LTHost_CineA1Trace()) return;
+        const std::string name = camera ? camera->m_sName : "";
+        const bool shotChanged = camera != g_CineA1Camera || name != g_CineA1CameraName;
+        if (shotChanged)
+        {
+            printf("[CINEA1] frame=%llu t=%.3f camera-%s '%s' -> '%s'\n",
+                   g_CineA1Frame, g_fServerTime, !camera ? "end" : !g_CineA1Camera ? "begin" : "cut",
+                   g_CineA1CameraName.c_str(), name.c_str());
+            if (camera)
+            {
+                printf("[CINEA1] camera record=%p pos=(%.1f %.1f %.1f) quat=(%.3f %.3f %.3f %.3f)\n",
+                       (const void*)camera, camera->m_Pos[0], camera->m_Pos[1], camera->m_Pos[2],
+                       camera->m_Rot[0], camera->m_Rot[1], camera->m_Rot[2], camera->m_Rot[3]);
+                for (const auto& event : g_CineA1Events)
+                    if (g_fServerTime-event.time <= 0.75f)
+                        printf("%s [pre-roll]\n", event.text.c_str());
+                g_CineA1Events.clear();
+            }
+            fflush(stdout);
+        }
+        g_CineA1Camera = camera; g_CineA1CameraName = name;
+        std::map<const SRec*, CineA1Actor> current;
+        for (unsigned i = 0; i < g_Objects.ObjectCount(); ++i)
+        {
+            const SRec* p = g_Objects.RecordAt(i);
+            if (!p || p->m_bDead || !LTHost_CineActor(p)) continue;
+            auto a = LTHost_CineActorState(p);
+            auto it = g_CineA1Last.find(p);
+            const bool known = it != g_CineA1Last.end() && LTHost_CineSameActor(a, it->second);
+            const char* changed = !known ? "actor-added" :
+                a.visible != it->second.visible ? (a.visible ? "flag/alpha-visible" : "flag/alpha-hidden") :
+                LTHost_CineDistance(a, it->second) > std::max(16.0f, a.height*0.25f) ? "position-jump" :
+                a.anim != it->second.anim || a.start != it->second.start ? "clip-changed/restarted" :
+                std::abs(a.elapsed-it->second.elapsed) > std::max(0.10f, g_fServerFrameTime+0.05f) ? "clock-jump" : nullptr;
+            if (changed)
+                LTHost_CineA1Event("%s actor='%s' record=%p model='%s' visible=%d alpha=%u clip=%d start=%.3f elapsed=%.3f pos=(%.1f %.1f %.1f) previous=(%.1f %.1f %.1f) previousClip=%d",
+                    changed, a.name.c_str(), (const void*)p, a.model.c_str(), a.visible, a.alpha,
+                    a.anim, a.start, a.elapsed, a.pos[0], a.pos[1], a.pos[2],
+                    known ? it->second.pos[0] : a.pos[0], known ? it->second.pos[1] : a.pos[1],
+                    known ? it->second.pos[2] : a.pos[2], known ? it->second.anim : -1);
+            current.emplace(p, std::move(a));
+        }
+        for (const auto& old : g_CineA1Last)
+            if (!current.count(old.first))
+                LTHost_CineA1Event("actor-removed actor='%s' record=%p", old.second.name.c_str(), (const void*)old.first);
+        // At the first published shot, list nearby actor states even if
+        // they did not change this tick. Visibility here means flag + alpha,
+        // not an assertion that the renderer actually drew the actor.
+        if (camera && shotChanged)
+        {
+            std::vector<std::pair<float, const CineA1Actor*>> nearby;
+            for (const auto& entry : current)
+            {
+                const auto& a = entry.second;
+                const float d = std::hypot(a.pos[0]-camera->m_Pos[0],
+                    a.pos[1]-camera->m_Pos[1], a.pos[2]-camera->m_Pos[2]);
+                if (std::isfinite(d) && d < 1400.0f) nearby.emplace_back(d, &a);
+            }
+            std::sort(nearby.begin(), nearby.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (size_t i = 0; i < std::min<size_t>(nearby.size(), 24); ++i)
+            {
+                const auto& a = *nearby[i].second;
+                LTHost_CineA1Event("shot-actor actor='%s' model='%s' visFlagAlpha=%d alpha=%u clip=%d elapsed=%.3f distance=%.1f pos=(%.1f %.1f %.1f)",
+                    a.name.c_str(), a.model.c_str(), a.visible, a.alpha,
+                    a.anim, a.elapsed, nearby[i].first, a.pos[0], a.pos[1], a.pos[2]);
+            }
+        }
+        g_CineA1Last.swap(current);
+    }
+
+    // Explicit overrides remain available; automatic mode defaults to the tested
+    // bidirectional policy, using actual messages and no visibility holds.
     static const LTCinematicCue::Rule& LTHost_CinematicCueRule()
     {
         static const auto rule = []() {
@@ -1821,9 +2194,14 @@ namespace
         static const auto mode = []() {
             const char* value = getenv("LT_CINECUE_AUTO");
             const auto m = LTCinematicCue::ParseAuto(value);
-            if (value)
-                printf("[CINEAUTO] mode=%s\n", m == LTCinematicCue::AutoMode::Apply ? "apply" :
-                       m == LTCinematicCue::AutoMode::Observe ? "trace" : "off");
+            printf("[CINEAUTO] mode=%s%s extended=%d autostart=%d\n",
+                   m == LTCinematicCue::AutoMode::Apply ? "apply" :
+                   m == LTCinematicCue::AutoMode::Observe ? "trace" : "off",
+                   value ? "" : " (default)",
+                   int(m != LTCinematicCue::AutoMode::Off &&
+                       LTCinematicCue::DefaultEnabled(getenv("LT_CINECUE_EXTENDED"))),
+                   int(LTCinematicCue::FirstShotEnabled(m, getenv("LT_CINECUE_AUTOSTART"))));
+            fflush(stdout);
             return m;
         }();
         return mode;
@@ -1845,14 +2223,14 @@ namespace
     static LTCinematicCue::Vec3 g_CueFrameCamera{}, g_CueFrameForward{};
     static bool LTHost_CueExtended()
     {
-        static const char* value = getenv("LT_CINECUE_EXTENDED");
-        return value && !strcmp(value, "1");
+        static const bool enabled = LTCinematicCue::DefaultEnabled(getenv("LT_CINECUE_EXTENDED"));
+        return enabled;
     }
     static bool LTHost_CueFirstShot()
     {
-        static const char* value = getenv("LT_CINECUE_AUTOSTART");
-        return LTHost_CinematicAutoMode() == LTCinematicCue::AutoMode::Observe ||
-            (value && !strcmp(value, "1"));
+        static const bool enabled = LTCinematicCue::FirstShotEnabled(
+            LTHost_CinematicAutoMode(), getenv("LT_CINECUE_AUTOSTART"));
+        return enabled;
     }
     static void LTHost_BeginCueFrame()
     {
@@ -2041,8 +2419,8 @@ namespace
             return true;
         }
 
-        // Established cinematics by default; first-shot analysis is always
-        // observational unless explicitly enabled as a second experiment.
+        // Established cinematics and first-camera activation use the tested
+        // default policy; trace mode observes without delaying relocation.
         // No physics move, coordinates, or hidden actor. A later live camera
         // must confirm the one-frame candidate before it may remain pending.
         if (mode == LTCinematicCue::AutoMode::Off || !g_CueFrameActive || !g_CueFrameViewValid ||
@@ -2122,6 +2500,12 @@ namespace
         const float now = LTHost_MainAnimNow(p);
         LTModelDraw::BlendFrom previous;
         const bool bInterrupted = LTHost_CrossFadeOf(p, nPrev, &previous);
+        if (g_CineA2Frame) g_CineA2Pending.erase(p);
+        if (LTHost_CineA1Trace() && LTHost_CineActor(p))
+            LTHost_CineA1Event("selection actor='%s' record=%p %s from=%d to=%d oldElapsed=%.3f newStart=%.3f delay=%.0fms%s",
+                p->m_sName.c_str(), (void*)p, reason, nPrev, nNew,
+                std::max(0.0f, now-fPrevStart), fNewStart,
+                std::max(0.0f, fNewStart-now)*1000.0f, bInterrupted ? " interrupted" : "");
         p->m_nBlendAnim = -1;
         p->m_pBlendSnapshot.reset();
         auto& cue = p->m_CinematicCue;
@@ -2166,7 +2550,22 @@ namespace
         // Only a visual fallback: the incoming animation, model keys and
         // PLAYDONE retain their original clock. Authored fades stay intact.
         const float duration = authored > 0.0f ? authored : (cine ? 0.15f : 0.0f);
-        if (duration <= 0.0f) return;
+        // A clip selected just before the camera goes live may otherwise
+        // get no fade. Observe it, but do not change its ordinary gameplay
+        // pose unless the first camera is confirmed at frame end.
+        bool firstCandidate = false;
+        if (duration <= 0.0f && g_CineA2Frame && !cine && nPrev != nNew &&
+            !cue.Active() && LTHost_CinematicEligible(p) && p->m_fAnimPausedAt < 0.0f)
+        {
+            auto it = g_CineA2Before.find(p);
+            if (it != g_CineA2Before.end())
+            {
+                const auto actor = LTHost_CineActorState(p);
+                firstCandidate = LTHost_CineStablePlacement(actor, it->second) &&
+                    actor.anim == it->second.anim && actor.start == it->second.start;
+            }
+        }
+        if (duration <= 0.0f && !firstCandidate) return;
         const CLTABCModel* pModel = LTScene_ModelForFile(p->m_sFilename.c_str());
         if (!pModel || (size_t)nPrev >= pModel->GetAnims().size() ||
             (size_t)nNew >= pModel->GetAnims().size()) return;
@@ -2174,10 +2573,13 @@ namespace
         float f = 0.0f;
         LTModelDraw::PoseKeys(*pModel, (unsigned)nPrev, std::max(0.0f, now - fPrevStart),
                               p->m_bAnimLooping, &k0, &k1, &f);
-        p->m_nBlendAnim = nPrev;
-        p->m_nBlendKey  = (f > 0.0f) ? k1 : k0;
-        p->m_fBlendSec  = duration;
-        p->m_fBlendEnd  = authored > 0.0f ? fNewStart : now + duration;
+        if (!firstCandidate)
+        {
+            p->m_nBlendAnim = nPrev;
+            p->m_nBlendKey  = (f > 0.0f) ? k1 : k0;
+            p->m_fBlendSec  = duration;
+            p->m_fBlendEnd  = authored > 0.0f ? fNewStart : now + duration;
+        }
 
         static const bool bLegacy = getenv("LT_LEGACYANIMFADE") != nullptr;
         if (!bLegacy)
@@ -2205,15 +2607,24 @@ namespace
                     bInterrupted ? &previous : nullptr, *snapshot,
                     layers.data(), (unsigned)layers.size(), composed))
             {
-                p->m_pBlendSnapshot = snapshot;
-                static const bool adaptive = []() {
-                    const char* v = getenv("LT_CINEADAPTIVE");
-                    return v && strcmp(v, "1") == 0;
-                }();
-                static const bool measure = getenv("LT_CINEANIMTRACE") != nullptr;
-                // Cinematics only. Preserve the authored start above so keys,
-                // playback completion, AI and cameras keep their original clock.
-                if (cine && (adaptive || measure))
+                if (!firstCandidate) p->m_pBlendSnapshot = snapshot;
+                const bool adaptive = LTHost_CineA2Adaptive();
+                const bool entrance = g_CineA4bGate.active && nPrev != nNew &&
+                    g_CineA4bActors.count(p) != 0 && !cue.Active() &&
+                    LTHost_CineA4bValid(LTHost_CineLiveCamera());
+                const auto stableIt = g_CineA3Before.find(p);
+                const bool largeOrigin = LTHost_CineA3() && cine && !firstCandidate &&
+                    nPrev != nNew && !cue.Active() && p->m_fAnimPausedAt < 0.0f &&
+                    stableIt != g_CineA3Before.end() &&
+                    stableIt->second.anim == nPrev && stableIt->second.start == fPrevStart &&
+                    LTHost_CineStablePlacement(LTHost_CineActorState(p), stableIt->second);
+                static const bool oldMeasure = getenv("LT_CINEANIMTRACE") != nullptr;
+                const bool measure = oldMeasure || LTHost_CineA1Trace();
+                // Layer switches need their actual destination layer pose
+                // (a later stage); do not infer an angular snap from the
+                // current overlay and the main clip's first key.
+                if ((cine || firstCandidate) && (adaptive || measure || entrance || largeOrigin) &&
+                    strcmp(reason, "layer-switch") != 0)
                 {
                     LTModelPose before, after;
                     LTModelDraw::TransitionMotion motion;
@@ -2232,22 +2643,79 @@ namespace
                         const auto& anims = pModel->GetAnims();
                         const float height = 2.0f * std::max(anims[nPrev].m_Dims[1],
                                                              anims[nNew].m_Dims[1]);
-                        const float suggested = LTModelDraw::AdaptiveCinematicFade(duration, height, motion);
+                        const float clipSeconds = anims[nNew].m_Keyframes.empty() ? 0.0f :
+                            anims[nNew].m_Keyframes.back().m_nTime * 0.001f;
+                        if (entrance)
+                        {
+                            const auto& parked = g_CineA4bActors.at(p);
+                            const auto current = LTHost_CineActorState(p);
+                            const bool same = LTHost_CineSameActor(current, parked) &&
+                                parked.anim == nPrev && parked.start == fPrevStart &&
+                                !parked.looping;
+                            const bool stable = LTHost_CineStablePlacement(current, parked, 0.25f);
+                            const bool stale = LTCinematicEntrance::StalePose(height,
+                                motion.originDistance, motion.maxNodeDistance);
+                            const bool discard = g_CineA4bGate.CanDiscardStale(same, stable, stale,
+                                g_fServerTime, LTHost_CineWallTime());
+                            LTHost_CineA1Event("A4b selection actor='%s' discardOldPose=%d offset=%.2f bone=%.2f",
+                                p->m_sName.c_str(), int(discard), motion.originDistance, motion.maxNodeDistance);
+                            // An unrelated relocation or a normal clip switch
+                            // never cuts the pose; release the presentation gate
+                            // in either case. The new clip's authored start stays.
+                            LTHost_CineA4bClear(discard ? "stale-pose-replaced" : "normal-selection");
+                            if (discard)
+                            {
+                                p->m_nBlendAnim = -1;
+                                p->m_pBlendSnapshot.reset();
+                                p->m_fBlendSec = 0.0f;
+                                return;
+                            }
+                        }
+                        if (largeOrigin && !entrance)
+                        {
+                            const float rootFade = LTCinematicEntrance::LargeOriginFade(duration, height,
+                                motion.originDistance, motion.maxNodeDistance, clipSeconds);
+                            if (rootFade > duration)
+                            {
+                                snapshot->easeLargeOrigin = true;
+                                p->m_fBlendSec = rootFade;
+                                p->m_fBlendEnd = now + rootFade;
+                                LTHost_CineA1Event("A3 root-fade actor='%s' offset=%.2f bone=%.2f visual=%.0fms",
+                                    p->m_sName.c_str(), motion.originDistance, motion.maxNodeDistance, rootFade*1000.0f);
+                            }
+                        }
+                        const float suggested = LTModelDraw::AdaptiveCinematicFade(duration, height, motion, clipSeconds);
                         if (adaptive && suggested > duration)
                         {
-                            p->m_fBlendSec = suggested;
-                            p->m_fBlendEnd = now + suggested;
+                            if (firstCandidate)
+                                g_CineA2Pending.emplace(p, CineA2Candidate{
+                                    g_CineA2Before.at(p), nPrev, nNew, fNewStart, suggested, snapshot});
+                            else
+                            {
+                                p->m_fBlendSec = suggested;
+                                p->m_fBlendEnd = now + suggested;
+                            }
                         }
                         if (measure)
                         {
-                            printf("[CINEFADE] t=%.3f actor='%s' '%s' -> '%s' rootOffset=%.2f maxBone=%.2f node='%s' height=%.1f baseline=%.0fms visual=%.0fms suggested=%.0fms authoredDelay=%.0fms\n",
-                                   g_fServerTime, p->m_sName.c_str(),
-                                   anims[nPrev].m_sName.c_str(), anims[nNew].m_sName.c_str(),
-                                   motion.originDistance, motion.maxNodeDistance,
-                                   pModel->GetNodes()[motion.maxNode].m_sName.c_str(), height,
-                                   duration*1000.0f, p->m_fBlendSec*1000.0f,
-                                   suggested*1000.0f, std::max(authored, 0.0f)*1000.0f);
-                            fflush(stdout);
+                            LTHost_CineA1Event("pose actor='%s' record=%p '%s' -> '%s' offset=%.2f bone=%.2f node='%s' angle=%.1fdeg angleNode='%s' height=%.1f base=%.0fms suggested=%.0fms applied=%.0fms%s",
+                                p->m_sName.c_str(), (void*)p, anims[nPrev].m_sName.c_str(),
+                                anims[nNew].m_sName.c_str(), motion.originDistance, motion.maxNodeDistance,
+                                pModel->GetNodes()[motion.maxNode].m_sName.c_str(),
+                                motion.maxNodeAngleDegrees, pModel->GetNodes()[motion.maxAngleNode].m_sName.c_str(),
+                                height, duration*1000.0f, suggested*1000.0f,
+                                firstCandidate ? 0.0f : p->m_fBlendSec*1000.0f,
+                                firstCandidate ? " pending-first-camera" : snapshot->easeLargeOrigin ? " A3-eased" : "");
+                            // Keep the old diagnostic switch useful as well.
+                            if (oldMeasure)
+                            {
+                                printf("[CINEFADE] t=%.3f actor='%s' '%s' -> '%s' rootOffset=%.2f maxBone=%.2f angle=%.1fdeg baseline=%.0fms visual=%.0fms suggested=%.0fms\n",
+                                    g_fServerTime, p->m_sName.c_str(), anims[nPrev].m_sName.c_str(),
+                                    anims[nNew].m_sName.c_str(), motion.originDistance, motion.maxNodeDistance,
+                                    motion.maxNodeAngleDegrees, duration*1000.0f,
+                                    firstCandidate ? 0.0f : p->m_fBlendSec*1000.0f, suggested*1000.0f);
+                                fflush(stdout);
+                            }
                         }
                     }
                 }
@@ -2273,6 +2741,10 @@ namespace
         // discard the newly opened fade. Nor rewind a pending authored blend.
         const float now = LTHost_MainAnimNow(p);
         if (p->m_fAnimStart >= now) return;
+        if (g_CineA2Frame) g_CineA2Pending.erase(p);
+        if (LTHost_CineA1Trace() && LTHost_CineActor(p))
+            LTHost_CineA1Event("main-reset actor='%s' record=%p clip=%d oldStart=%.3f now=%.3f",
+                p->m_sName.c_str(), (void*)p, p->m_nAnim, p->m_fAnimStart, now);
         if (LTHost_CinematicSmoothing(p))
             LTHost_OpenCrossFade(p, p->m_nAnim, p->m_fAnimStart, now,
                                  p->m_nAnim, "restart");
@@ -2295,7 +2767,8 @@ namespace
         if (w < 0.0f) w = 0.0f;
         pOut->m_nAnim   = (unsigned)p->m_nBlendAnim;
         pOut->m_nKey    = p->m_nBlendKey;
-        pOut->m_fWeight = w;
+        pOut->m_fWeight = p->m_pBlendSnapshot && p->m_pBlendSnapshot->easeLargeOrigin ?
+            LTCinematicEntrance::Ease(w) : w;
         pOut->m_pSnapshot = p->m_pBlendSnapshot;
         return true;
     }
@@ -2647,6 +3120,9 @@ namespace
             else
             {
                 SRec* p = t->m_pRec;
+                if (LTHost_CineA1Trace() && LTHost_CineActor(p) && n != t->m_nAnim)
+                    LTHost_CineA1Event("layer-selection actor='%s' record=%p tracker=%p weightSet=%d from=%d to=%d newStart=%.3f",
+                        p->m_sName.c_str(), (void*)p, (void*)pTracker, t->m_nWeightSet, t->m_nAnim, n, fStart);
                 // An overlay can switch independently of the main clip.
                 // Blend the displayed composed pose, without delaying the
                 // main timeline or replacing an in-progress authored fade.
@@ -4295,7 +4771,8 @@ namespace
             return LT_ERROR;
         }
 
-        // Do not carry transient cue state across a successful restore.
+        // Do not carry transient cue/diagnostic state across a successful restore.
+        LTHost_CineReset();
         g_CueFrameActive = g_CueFrameCameraLive = g_CueFrameViewValid = false;
         if (LTHost_CueEnabled())
             for (unsigned i = 0; i < g_Objects.ObjectCount(); ++i)
@@ -7392,6 +7869,7 @@ namespace
     {
         if (!g_pShell || !pszWorldFileName || !*pszWorldFileName) return LT_ERROR;
 
+        LTHost_CineReset();
         g_CueFrameActive = g_CueFrameCameraLive = g_CueFrameViewValid = false;
         printf("[SERVER] LoadWorld(\"%s\", flags 0x%x)\n", pszWorldFileName, flags);
         fflush(stdout);
@@ -8061,6 +8539,7 @@ void LTServerHost_Update(float fElapsed)
     //   5. DELIVER AGAIN, which drains everything 3 and 4 produced. A trigger
     //      that opens a door that fires another trigger completes inside this
     //      one call -- the queue is drained until empty, not once.
+    LTHost_CineBeginFrame();
     LTHost_BeginCueFrame();
     g_nMsgIn = LTMessage_PumpServer();
 
@@ -8072,6 +8551,9 @@ void LTServerHost_Update(float fElapsed)
         if (LTHost_CinematicAutoMode() != LTCinematicCue::AutoMode::Off)
             LTHost_FlushCinematicCues(nullptr, true);
         g_CueFrameActive = g_CueFrameCameraLive = g_CueFrameViewValid = false;
+        g_CineA2Frame = false; g_CineA4bFirstTick = false;
+        LTHost_CineA4bClear("paused"); g_CineA3Before.clear();
+        LTHost_CineEndFrame();
         g_nLastUpdated = 0;
         g_Objects.SweepDead();
         LTHost_ForgetFreedAttachments();
@@ -8371,6 +8853,7 @@ void LTServerHost_Update(float fElapsed)
     g_Objects.ActivationPass(cineView ? liveView : (g_bClientViewPosSet ? g_ClientViewPos : nullptr),
                              (g_ClientInfoFlags & CIF_AUTOACTIVATEOBJECTS) != 0,
                              g_fServerFrameTime, !cineView && g_bClientViewPosSet && g_bClientViewIsPlayer);
+    LTHost_CineEndFrame();
 
     // ⚠️ LAST, AND AFTER THE PUMP. A destructor can send messages, and a
     // message can name an object; sweeping before the pump would deliver to
@@ -8734,6 +9217,30 @@ void* LTServerHost_ListedObjectAt(unsigned int i)
 {
     SRec* p = g_Objects.RecordAt(i);
     return (p && !p->m_bDead) ? (void*)p : 0;
+}
+
+// Only the Linux compositor host can acknowledge a withheld swap.
+bool LTServerHost_HoldCinematicPresentation(bool previous3D, bool current3D)
+{
+    if (!g_CineA4bGate.active) return false;
+    if (!LTHost_CineA4bValid(LTHost_CineLiveCamera()))
+    {
+        LTHost_CineA4bClear("camera/deadline");
+        return false;
+    }
+    if (!previous3D || !current3D)
+    {
+        LTHost_CineA4bClear("no-valid-present");
+        return false;
+    }
+    const bool already = g_CineA4bGate.held;
+    if (!g_CineA4bGate.Hold(previous3D, current3D, g_fServerTime, LTHost_CineWallTime()))
+    {
+        LTHost_CineA4bClear("deadline-at-present");
+        return false;
+    }
+    if (!already) LTHost_CineA1Event("A4b hold previous presented frame");
+    return true;
 }
 
 bool LTServerHost_GetLiveCameraTransform(float* pPos3, float* pQuat4)

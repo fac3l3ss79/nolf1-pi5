@@ -46,10 +46,23 @@ int main()
     assert(p.Select(r, "RunTired", 1.2));
     assert(!p.ReleaseReason(1.3, 1.1, true)); // paused main animation
     assert(std::string(p.ReleaseReason(3.5, 1.1, true)) == "timeout");
-    assert(ParseAuto(nullptr) == AutoMode::Off);
+    assert(ParseAuto(nullptr) == AutoMode::Apply);
     assert(ParseAuto("0") == AutoMode::Off);
     assert(ParseAuto("1") == AutoMode::Apply);
     assert(ParseAuto("TRACE") == AutoMode::Observe);
+    assert(ParseAuto("") == AutoMode::Off);
+    assert(ParseAuto("invalid") == AutoMode::Off);
+    assert(DefaultEnabled(nullptr) && DefaultEnabled("1"));
+    assert(!DefaultEnabled("0") && !DefaultEnabled("") && !DefaultEnabled("invalid"));
+    assert(!FirstShotEnabled(ParseAuto(nullptr), nullptr));
+    assert(!FirstShotEnabled(ParseAuto("1"), nullptr));
+    assert(FirstShotEnabled(ParseAuto("1"), "1"));
+    assert(!FirstShotEnabled(ParseAuto("1"), "0"));
+    assert(!FirstShotEnabled(ParseAuto("0"), nullptr));
+    assert(!FirstShotEnabled(ParseAuto("0"), "1"));
+    assert(FirstShotEnabled(ParseAuto("trace"), nullptr));
+    assert(FirstShotEnabled(ParseAuto("trace"), "0")); // preserve diagnostic coverage
+
     assert(TeleportPoint("TELEPORT my_point") == "my_point");
     assert(TeleportPoint("teleport 1 2 3").empty());
     assert(TeleportPoint("teleport my_point; remove").empty());

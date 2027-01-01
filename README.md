@@ -107,8 +107,11 @@ switches.
   [spatial audio](README-rpi5-stage8.md),
   [engine transforms](README-rpi5-stage9-engine.md), and
   [graphical launcher](README-rpi5-stage10-launcher.md).
-- `LT_CINECUE_AUTO=1 LT_CINECUE_EXTENDED=1 LT_CINECUE_AUTOSTART=1` enables the tested automatic cinematic cue configuration. It aligns qualifying scripted animation starts and named teleports in either order. The cue policy remains opt-in pending further mission-wide validation.
-  `LT_CINECUE_AUTO=trace` observes candidates without changing their timing.
+- Cinematic continuity: adaptive animation transitions (A2), automatic and extended cue alignment (A4a), and bounded first-presentation protection (A4b) are enabled by default.
+  `LT_CINEADAPTIVE=0`, `LT_CINECUE_AUTO=0`, `LT_CINECUE_EXTENDED=0`, or `LT_CINEA4B=0` disable the corresponding improvements for comparison.
+  First-camera teleport deferral remains opt-in (`LT_CINECUE_AUTOSTART=1`); the default does not defer these teleports.
+  A4b may retain the prior presented frame for up to 240 ms while a qualifying cinematic entrance settles; it does not pause simulation or alter authored visibility.
+  A3 remains experimental (`LT_CINEA3=1`). Optional diagnostics: `LT_CINEA1_TRACE=1`, `LT_CINECUE_AUTO=trace`, and `LT_CINEPOSETRACE=<actor-name-substring>`.
 - `LT_LEGACYANIMBOUNDS=1` selects legacy animated-model culling for comparison, and `LT_LEGACYCLOCKCATCHUP=1` restores the previous clock behaviour for diagnostics.
 - `LT_LEGACYPOSEBOUNDS=1` restricts pose-dependent hitbox expansion to cover as before.
 - `LT_LEGACYANIMFADE=1` restores the old single-key animation fade for

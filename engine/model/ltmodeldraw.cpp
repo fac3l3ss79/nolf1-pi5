@@ -460,6 +460,7 @@ bool MeasureTransitionMotion(const LTModelPose& before, const LTModelPose& after
         delta[k] = originSign * (newOrigin[k] - oldOrigin[k]);
     result.originDistance = std::hypot(delta[0], delta[1], delta[2]);
     if (!std::isfinite(result.originDistance)) return false;
+    float minCos = 1.0f;
     for (unsigned int n = 0; n < before.Count(); ++n)
     {
         const float* a = before.Get(n);
@@ -473,25 +474,53 @@ bool MeasureTransitionMotion(const LTModelPose& before, const LTModelPose& after
             result.maxNodeDistance = distance;
             result.maxNode = n;
         }
+        // Model-space orientation changes catch twisting hands, heads and
+        // arms even when their joint centres barely move. Normalize columns
+        // to avoid interpreting scale as a rotation.
+        float trace = 0.0f;
+        for (int c = 0; c < 3; ++c)
+        {
+            const float aa = std::hypot(a[c], a[4+c], a[8+c]);
+            const float bb = std::hypot(b[c], b[4+c], b[8+c]);
+            if (!std::isfinite(aa) || !std::isfinite(bb) ||
+                aa < 1e-6f || bb < 1e-6f) return false;
+            trace += (a[c]/aa)*(b[c]/bb) + (a[4+c]/aa)*(b[4+c]/bb)
+                   + (a[8+c]/aa)*(b[8+c]/bb);
+        }
+        const float cosine = std::clamp((trace - 1.0f)*0.5f, -1.0f, 1.0f);
+        if (!std::isfinite(cosine)) return false;
+        if (cosine < minCos)
+        {
+            minCos = cosine;
+            result.maxAngleNode = n;
+        }
     }
+    result.maxNodeAngleDegrees = std::acos(minCos) * (180.0f / 3.14159265358979323846f);
     return true;
 }
 
 float AdaptiveCinematicFade(float baseSeconds, float actorHeight,
-                            const TransitionMotion& motion)
+                            const TransitionMotion& motion, float clipSeconds)
 {
-    if (!std::isfinite(baseSeconds) || baseSeconds <= 0.0f ||
+    if (!std::isfinite(baseSeconds) || baseSeconds < 0.0f ||
         !std::isfinite(actorHeight) || actorHeight <= 0.0f ||
+        !std::isfinite(clipSeconds) || clipSeconds <= 0.0f ||
         !std::isfinite(motion.maxNodeDistance) ||
-        !std::isfinite(motion.originDistance)) return baseSeconds;
-    // Keep the authored delay and never shorten its visual fade. Only the
-    // visual blend may continue into playback. Bound this experimental
-    // correction so an entrance/reposition or sharp gesture cannot create
-    // an unreasonably long fade. Small motions retain the existing timing.
-    const float relative = std::max(motion.originDistance,
-                                    motion.maxNodeDistance) / actorHeight;
-    if (relative < 0.20f) return baseSeconds;
-    return std::max(baseSeconds, std::min(0.45f, relative / 1.25f));
+        !std::isfinite(motion.originDistance) ||
+        !std::isfinite(motion.maxNodeAngleDegrees)) return baseSeconds;
+    // Do not extend an authored pause or smear a relocation into a walk.
+    // A very large origin binding change is an entrance/root-motion case,
+    // not evidence that a joint transition should be lengthened.
+    if (motion.originDistance > actorHeight*0.45f) return baseSeconds;
+    const float relative = motion.maxNodeDistance / actorHeight;
+    float desired = 0.0f;
+    if (relative >= 0.20f) desired = std::min(0.35f, relative / 1.25f);
+    if (motion.maxNodeAngleDegrees >= 100.0f)
+        desired = std::max(desired, 0.18f + 0.08f *
+            std::clamp((motion.maxNodeAngleDegrees - 100.0f)/80.0f, 0.0f, 1.0f));
+    // Very short actions must not spend most of their playback in a fade.
+    // Never shorten the existing authored or cinematic baseline.
+    return std::max(baseSeconds, std::min(desired, clipSeconds*0.30f));
 }
 
 bool CaptureTransitionPose(const CLTABCModel& model, unsigned int nAnim,

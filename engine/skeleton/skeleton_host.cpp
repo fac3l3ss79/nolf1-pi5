@@ -4083,6 +4083,9 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                        LTGetClock()->GetStep());
             fflush(stdout);
 
+#ifdef __linux__
+            bool previousPresented3D = false;
+#endif
             for (int i = 0; nUpdates == 0 || i < nUpdates; ++i)
             {
                 // ⚠️ FRAME TIME, measured -- "it is slow" is a number. The
@@ -4099,6 +4102,9 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                     s_tFrame = tNow;
                 }
                 LTGetClock()->Tick();
+#ifdef __linux__
+                const unsigned int cameraCallsBefore = LTScene_RenderCameraCalls();
+#endif
 
                 // ⚠️ The engine owns the frame's starting state. Without this
                 // anything that moves smears -- the mouse cursor leaves a
@@ -4373,6 +4379,9 @@ extern "C" int NOLF1_Main(int argc, char** argv)
                     else if (s_nPumpOrder == 0 && bWorldStarted) LTMessage_PumpClientGameOnly();
                     if (bWorldStarted)
                     {
+#ifdef __linux__
+                        previousPresented3D = false;
+#endif
                         LTServerHost_AddClient();
                         LTHost_ClientEnterWorld(pShell, LTWorldScene_Name());
 
@@ -4601,7 +4610,20 @@ extern "C" int NOLF1_Main(int argc, char** argv)
 
                 if (bWindow)
                 {
+#ifdef __linux__
+                    // Suppress only the actual swap, never rendering, event
+                    // pumping, model clocks, sound or the server update.
+                    const bool current3D = LTScene_RenderCameraCalls() != cameraCallsBefore;
+                    const bool hold = LTServerHost_HoldCinematicPresentation(
+                        previousPresented3D && LTComp_Active(), current3D && LTComp_Active());
+                    if (!hold)
+                    {
+                        LTGetNullRender()->PresentToWindow();
+                        previousPresented3D = current3D && LTComp_Active();
+                    }
+#else
                     LTGetNullRender()->PresentToWindow();
+#endif
                     LTComp_FrameEnd();
                     LTWindow_PumpEvents();
 
