@@ -31,6 +31,27 @@ int main()
     assert(!ConfirmedRungCard(w,m,1,tex,trans | (1u<<2)));
     assert(!ConfirmedRungCard(w,m,1,tex,trans | (1u<<4)));
 
+    // Berlin courtyard lattice: the trace session entered both stages.
+    // Match the tested pair, not all boards, fences or doors with this DTX.
+    const std::string cover = "Tex/Trans/TransWd01/TrWd0017.dtx";
+    for (const std::string level : {"Worlds/m06s02", "Worlds/m06s03"})
+        for (const std::string brush : {"TranslucentWorldModel14", "TranslucentWorldModel15"})
+            assert(ConfirmedCoverCard(level,brush,0,cover,trans));
+    assert(ConfirmedCoverCard("WORLDS/M06S02.DAT","TRANSLUCENTWORLDMODEL14",0,
+                              "TEX/TRANS/TRANSWD01/TRWD0017.DTX",trans));
+    assert(!ConfirmedCoverCard(w,"TranslucentWorldModel14",0,cover,trans));
+    assert(!ConfirmedCoverCard("Worlds/m05s05","TranslucentWorldModel15",0,cover,trans));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","Door8",2,cover,trans));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","Door8",0,cover,trans));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","TranslucentWorldModel13",0,cover,trans));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","TranslucentWorldModel14",1,cover,trans));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","TranslucentWorldModel14",0,tex,trans));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","TranslucentWorldModel14",0,
+                               "Tex/Other/TrWd0017.dtx",trans));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","TranslucentWorldModel14",0,cover,0x1081));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","TranslucentWorldModel14",0,cover,trans|(1u<<2)));
+    assert(!ConfirmedCoverCard("Worlds/m06s02","TranslucentWorldModel14",0,cover,trans|(1u<<4)));
+
     const Box volume = {{-24,0,-12},{24,160,12}};
     const Box rung = {{-20,48,16},{20,54,18}};
     const Box card = {{-20,0,16},{20,160,16}};
@@ -63,5 +84,5 @@ int main()
     assert(!PolyBox(model,poly,b));
     poly.m_Verts.resize(2);
     assert(!PolyBox(model,poly,b));
-    puts("PASS: named ladder materials, confirmed translucent rung card, spatial containment, narrow rungs, exclusions and malformed polygons");
+    puts("PASS: named ladder materials, confirmed translucent rung and lattice cover cards, spatial containment, narrow rungs, exclusions and malformed polygons");
 }

@@ -138,5 +138,25 @@ namespace LTLadderCull
                CanonicalPath(model) == "translucentworldmodel28" &&
                CanonicalPath(material) == "tex/trans/transmt01/trmt0049.dtx";
     }
+
+    // WORLD-PICK found the two lattice covers on surface 0 of these
+    // translucent brushes. The isolated 111:0,112:0 override was confirmed
+    // in gameplay. Both Berlin stages appeared in the trace session, so
+    // allow either level only when the exact model/material/surface matches.
+    // The same material is used by Door8: never select by texture alone.
+    inline bool ConfirmedCoverCard(const std::string& world,
+                                   const std::string& model, size_t surface,
+                                   const std::string& material, unsigned flags)
+    {
+        if (surface != 0 || !(flags & (1u << 3)) || !SurfaceEligible(flags))
+            return false;
+        const std::string level = MaterialName(world);
+        if (level != "m06s02" && level != "m06s02.dat" &&
+            level != "m06s03" && level != "m06s03.dat") return false;
+        const std::string name = CanonicalPath(model);
+        return (name == "translucentworldmodel14" ||
+                name == "translucentworldmodel15") &&
+               CanonicalPath(material) == "tex/trans/transwd01/trwd0017.dtx";
+    }
 }
 #endif

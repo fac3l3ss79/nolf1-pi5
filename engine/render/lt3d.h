@@ -324,6 +324,8 @@ struct LT3DVert
     // LT3DTarget::m_pLightMap; negative = this vertex has no lightmap.
     // ⚠️ A memset vertex has (0,0) -- a lightmap texel, not "none": the
     // in-game menu's items were tinted by the atlas's corner until set.
+    // Linux room haze reserves [-3,-2] in both coordinates for its local
+    // edge fade; all other negative coordinates still mean no lightmap.
     float m_LU = -1.0f, m_LV = -1.0f;
 #if defined(__linux__)
     float m_Cloud = 0.0f; // static sky-exposed, non-fullbright world polygon

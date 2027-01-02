@@ -228,6 +228,13 @@ void main(){
         c=mix(c,fogRGB,f);
     }
     float a=blendMode==2?constAlpha:t.a*constAlpha;
+    // Only selected room-haze PolyGrids carry this negative LM sentinel.
+    // Feather the actual grid perimeter, not the panning/repeating texture.
+    if(blendMode!=0 && vLM.x < -1.5 && vLM.y < -1.5){
+        vec2 localUV=vec2(-2.0)-vLM;
+        vec2 edge=min(localUV,vec2(1.0)-localUV);
+        a*=smoothstep(0.0,0.18,min(edge.x,edge.y));
+    }
     color=vec4(c,blendMode!=0?clamp(a,0.0,1.0):1.0);
 }
 )GLSL";

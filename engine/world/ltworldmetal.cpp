@@ -156,6 +156,13 @@ namespace
         o.m_LM[1] = v.m_LU < 0.0f ? -1.0f : v.m_LV;
 #if defined(__linux__)
         o.m_Cloud = v.m_Cloud;
+        // The haze grid reserves a second negative range. Preserve it for
+        // the GLES fragment shader, not for Metal's lightmap sampler.
+        if (v.m_LU < -1.5f && v.m_LV < -1.5f)
+        {
+            o.m_LM[0]=v.m_LU;
+            o.m_LM[1]=v.m_LV;
+        }
 #endif
         // ⚠️ NO DYNAMIC LIGHT HERE (5ey) -- a fullbright polygon, or anything
         // but a world polygon -- goes out NEGATED; vs_world takes abs() and
@@ -582,7 +589,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             }
             if (!HasBlendedSurface(pre[i])) continue;
             for (size_t k = 0; k < pre[i].m_Textures.size(); ++k)
-                GetTexture(pre[i].m_Textures[k], true);
+                GetHazeBlendTexture(pre[i].m_Textures[k],"world-alpha");
         }
 
         // ⚠️ AND THE SPRITE VARIANTS, for exactly the same reason. A sprite's
@@ -595,7 +602,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         {
             LTSpriteDraw sd;
             if (ResolveObjectSprite(i, sd))
-                GetSpriteTexture(sd.m_sSprite, sd.m_fAlpha, sd.m_nBlendOp);
+                GetSpriteTexture(sd.m_sSprite, sd.m_fAlpha, sd.m_nBlendOp,sd.m_sSpriteSource);
         }
         // ...and the game's run-time sprites, for the same reason.
         if (pDyn)
@@ -603,7 +610,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             {
                 LTDynamicSprite sp;
                 if (pDyn->GetSprite(i, sp))
-                    GetSpriteTexture(sp.m_Draw.m_sSprite, sp.m_Draw.m_fAlpha, sp.m_Draw.m_nBlendOp);
+                    GetSpriteTexture(sp.m_Draw.m_sSprite, sp.m_Draw.m_fAlpha, sp.m_Draw.m_nBlendOp,sp.m_Draw.m_sSpriteSource);
             }
         // ...and every alpha step of every particle texture (5dh), for the
         // same reason again: a particle fades through them frame by frame.
@@ -1867,7 +1874,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         std::vector<const LT3DTexture*> btex(M.m_Textures.size(),nullptr);
         for (size_t k=0;k<M.m_Textures.size();++k)
         {
-            const auto* t=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetTexture(M.m_Textures[k],true);
+            const auto* t=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetHazeBlendTexture(M.m_Textures[k],"world-alpha");
             btex[k]=t;
             if (bObjAlpha && tint.glow)
             {
@@ -1877,8 +1884,10 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         }
         float Local[16],ModelMVP[16];
         const float* pUse=LTIsMainWorldBSP(M)?MVP:MVPBias;
+        for (int k=0;k<3;++k) m_EnvEye[k]=pEye3[k];
         if (pXform && pXform->GetModelTransform(M.m_sName,Local))
         {
+            EyeInModel(pEye3,Local,m_EnvEye);
             LT3D::Multiply(pUse,Local,ModelMVP); pUse=ModelMVP;
         }
         // Batch consecutive polygons of the same brush, but never reorder
@@ -1915,7 +1924,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             }
         }
 #endif
-        DrawModel(dummy,pUse,M,btex,st,&polys,&batch,bObjAlpha?kPassAll:kPassBlended);
+        DrawModel(dummy,pUse,M,btex,st,&polys,&batch,bObjAlpha?kPassAll:kPassBlended,tint.glow?-1.0f:fObjAlpha);
         batch.Flush(m_MetalTex);
 #if defined(__linux__)
         if (indicatorGlass && (tint.rgb[0]>0.1f || tint.rgb[1]>0.1f || tint.rgb[2]>0.1f) &&

@@ -11,6 +11,7 @@
 #include "ltlightcalibration.h"
 #include "ltplayerflash.h"
 #include "ltbeamshaft.h"
+#include "../world/lthazecalibration.h"
 
 #include <algorithm>
 #include <cmath>
@@ -109,6 +110,7 @@ namespace
         bool  bNoLight;             // at kLT3DNoLightPos: no dynamic light
         float luOverW, lvOverW;     // the lightmap's coordinates (5fc)
         bool  bNoLM;                // m_LU < 0: no lightmap
+        bool  bRoomUV;              // selected room haze perimeter coordinates
     };
 
     Screen ToScreen(const LT3DVert& v, int w, int h)
@@ -129,8 +131,9 @@ namespace
         s.bNoLight = !(v.m_P[0] < 0.5f * kLT3DNoLightPos);
         for (int i = 0; i < 3; ++i) s.pOverW[i] = s.bNoLight ? 0.0f : v.m_P[i] * invW;
         s.bNoLM = v.m_LU < 0.0f;
-        s.luOverW = s.bNoLM ? 0.0f : v.m_LU * invW;
-        s.lvOverW = s.bNoLM ? 0.0f : v.m_LV * invW;
+        s.bRoomUV = LTHaze::HasRoomUV(v.m_LU,v.m_LV);
+        s.luOverW = s.bNoLM && !s.bRoomUV ? 0.0f : v.m_LU * invW;
+        s.lvOverW = s.bNoLM && !s.bRoomUV ? 0.0f : v.m_LV * invW;
         return s;
     }
 
@@ -326,6 +329,7 @@ namespace
         // The lightmap counts only when all three corners carry one (5fc).
         const bool bLM = t.m_pLightMap && t.m_pLightMap->m_pRGBA
                       && !a.bNoLM && !b.bNoLM && !c.bNoLM;
+        const bool bRoomUV=a.bRoomUV && b.bRoomUV && c.bRoomUV;
         // Outside the pixel loop: no environment lookups per pixel.
         const float lmInvCap = bLM && LTLightCalibration::Enabled() ?
                                LTLightCalibration::HighlightInvCap() : 0.0f;
@@ -805,6 +809,12 @@ namespace
                     // channel is all zero and carries nothing. See
                     // LT3DTexture::m_fConstAlpha / m_bTexAlpha.
                     float a = (pTex->m_bTexAlpha ? sa : 1.0f) * pTex->m_fConstAlpha;
+                    if (bRoomUV && pTex->m_nBlendOp==0)
+                    {
+                        const float u=LTHaze::kRoomUVBase-(l0*p0->luOverW+l1*p1->luOverW+l2*p2->luOverW)*w;
+                        const float v=LTHaze::kRoomUVBase-(l0*p0->lvOverW+l1*p1->lvOverW+l2*p2->lvOverW)*w;
+                        a*=LTHaze::RoomEdge(u,v);
+                    }
                     if (a <= 0.0f) continue;        // nothing to contribute
                     if (a > 1.0f) a = 1.0f;
 

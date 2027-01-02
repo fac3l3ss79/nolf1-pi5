@@ -7759,6 +7759,7 @@ namespace
                 }
             }
             out = LTDynamicSprite();
+            out.m_Draw.m_sSpriteSource = p->m_sFilename;
             out.m_Draw.m_sSprite  = LTScene_SpriteFrame(p->m_sFilename, LTHost_AnimElapsed(p->m_fSprStart) * 1000.0);
             out.m_Draw.m_fScaleX  = p->m_Scale[0] > 0.0f ? p->m_Scale[0] : 1.0f;
             out.m_Draw.m_fScaleY  = p->m_Scale[1] > 0.0f ? p->m_Scale[1] : 1.0f;
@@ -9508,6 +9509,7 @@ bool LTServerHost_WorldObjectSprite(unsigned int nWorldIndex, LTSpriteDraw& out)
         return false;
 
     out = LTSpriteDraw();
+    out.m_sSpriteSource = p->m_sFilename;
     out.m_sSprite = LTScene_SpriteFrame(p->m_sFilename, LTHost_AnimElapsed(p->m_fSprStart) * 1000.0);
     out.m_fScaleX = p->m_Scale[0] > 0.0f ? p->m_Scale[0] : 1.0f;
     out.m_fScaleY = p->m_Scale[1] > 0.0f ? p->m_Scale[1] : 1.0f;

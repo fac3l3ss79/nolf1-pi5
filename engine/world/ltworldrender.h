@@ -256,7 +256,8 @@ bool LTEyeFromClip(const float* pMVP16, float* pEye3);
 // ----------------------------------------------------------------------- //
 struct LTSpriteDraw
 {
-    std::string m_sSprite;      // the `.spr` (or a `.dtx`) the object names
+    std::string m_sSprite;      // resolved draw frame, or .spr
+    std::string m_sSpriteSource; // original object filename; does not drive animation
     float       m_fScaleX;      // ScaleX / ScaleY, default 0.5 as the class does
     float       m_fScaleY;
     float       m_Colour[3];    // 0..1, the object's Color / 255
@@ -529,7 +530,8 @@ struct LTDynamicPolyGrid
     unsigned int        m_W = 0, m_H = 0;
     const signed char*  m_pData = 0;        // W*H heights, -127..127
     const float       (*m_pTable)[4] = 0;   // 256 colours, index height + 128
-    std::string         m_sSprite;          // a .spr; its frame 0 is the texture
+    std::string         m_sSprite;          // resolved frame or .spr fallback
+    std::string         m_sSpriteSource;    // original PolyGrid sprite name
     float               m_xPan = 0.0f, m_yPan = 0.0f, m_xScale = 1.0f, m_yScale = 1.0f;
     float               m_Colour[3];        // SetObjectColor r g b, 0..1
     float               m_fAlpha = 1.0f;
@@ -550,7 +552,8 @@ struct LTDynamicParticle
 };
 struct LTDynamicParticles
 {
-    std::string         m_sTexture;         // .dtx or .spr (frame 0)
+    std::string         m_sTexture;         // draw frame .dtx or still .spr
+    std::string         m_sTextureSource;   // original particle-system texture name
     float               m_Colour[3];        // SetObjectColor r g b, 0..1
     float               m_fAlpha = 1.0f;    // SetObjectColor a
     int                 m_nBlendOp = 0;     // 0 over, 1 additive, 2 multiply
@@ -1065,8 +1068,19 @@ private:
     // of objects at a dozen different alphas. Same argument as the model
     // cache's alpha key; 34 distinct colour+alpha combinations exist over all
     // 5,191 placements, so the cache stays small.
+    // Optional, texture-selected calibration of ordinary source-over haze.
+    const LT3DTexture*  GetHazeBlendTexture(const std::string& sName,
+                                            const char* kind, const std::string& source = {},
+                                            bool roomGrid = false);
     const LT3DTexture*  GetSpriteTexture(const std::string& sName,
-                                         float fAlpha, int nBlendOp);
+                                         float fAlpha, int nBlendOp,
+                                         const std::string& source = {}, bool roomGrid = false);
+    const LT3DTexture* GetWaterSurfaceTexture(const std::string& name, float alpha);
+    std::string HazeSpriteFrame(const std::string& name) const;
+    bool HazeSelected(const std::string& frame, const std::string& source = {}) const;
+    void TraceHazeDraw(const char* kind,const std::string& name,const std::string& source,
+                       float sx,float sy,float z,float alpha,int blend,
+                       const LT3DTexture* tex);
 
     // A plain WHITE texture with one object's alpha and blend op -- for
     // geometry the game gave colours but no texture (an untextured PolyGrid:
@@ -1086,6 +1100,8 @@ private:
     // (including intentionally invisible surfaces) are never changed.
     const LT3DTexture*  GetIndicatorGlassTexture(const std::string& sName, float fAlpha,
                                                  const LT3DTexture* pBase);
+    const LT3DTexture*  GetGlassReflectionTexture(const std::string& name,
+                                                 const LT3DTexture* base,float objectAlpha);
 
     // The object alpha a world model is drawn with, from the server's xform
     // (ILTWorldModelXform::GetModelAlpha); false = drawn as before.
@@ -1159,7 +1175,7 @@ private:
                                   Stats& st,
                                   const std::vector<int>* pOrder = 0,
                                   ILTWorldGeomSink* pSink = 0,
-                                  EGeomPass ePass = kPassOpaque);
+                                  EGeomPass ePass = kPassOpaque, float fGlassAlpha = -1.0f);
 
     // Blended brush polygons and alpha-blended particle systems share a
     // view-depth order. Additive effects retain their independent pass.
@@ -1577,6 +1593,9 @@ private:
 
     bool                                    m_bLoaded;
     std::string                             m_sError;
+    std::string                             m_sHazeWorld;
+    std::set<std::string>                   m_HazeDrawSeen;
+    bool                                    m_bWaterReported=false;
 
     friend class CLTVisCulledObjects;
 };

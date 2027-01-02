@@ -19,6 +19,15 @@ The default exception checks the level, named model, surface, full material
 path and transparency flag, rather than relying on model ordinal 129.
 Other transparent materials and levels do not receive this exception.
 
+Two Berlin courtyard lattice covers also render from either side by default.
+WORLD-PICK identified TranslucentWorldModel14 and TranslucentWorldModel15,
+surface 0, with material Tex/Trans/TransWd01/TrWd0017.dtx and the transparent
+surface flag. The isolated 111:0,112:0 override restored the underside in
+gameplay. The trace session included m06s03 and m06s02, so the default checks
+either of those levels and the exact named brush, surface and full texture
+path. Door8 uses the same material but is not selected by this exception.
+No other surfaces shared by that material are selected by this rule.
+
 The CPU world draw bypasses its plane test for selected polygons. The cached
 opaque GPU draw records an additional opposite-winding triangle only while
 hardware backface culling is enabled. Both share the original polygon ID
