@@ -121,7 +121,6 @@ switches.
   The default direction is corrected for texture-origin motion (verified in the Morocco Scene 3 driving cutscene).
   Signed fractional values adjust speed; negative values reverse the corrected direction.
   `LT_SURFACEPAN_LEGACY=1` restores the previous repeats-per-second interpretation for diagnostics only.
-  `LT_SURFACEPAN_TRACE=1` logs the level's authored pan records, scale and units at load time.
   The original DX renderer's exact speed units have not been independently measured.
 
 ## Credits and game data
@@ -144,8 +143,7 @@ Stage 11's shared lightmap highlight correction and live renderer calibration
 are enabled by default. See [Stage 11](README-rpi5-lighting-stage11.md),
 [Stage 7](README-rpi5-lighting-stage7.md),
 [Stages 8/8B](README-rpi5-lighting-stage8.md), and
-[Stage 10D](README-rpi5-lighting-stage10d.md) for the diagnostic controls.
-Use `LT_LIGHTCAL=0` to disable Stage 11's changes (the prior GLES cap remains)
-and `LT_LIGHTCAL_TRACE=1` for calibration diagnostics. No activation variables
-are required for normal lighting stages. Original Windows colour/gamma
+[Stage 10D](README-rpi5-lighting-stage10d.md) for the lighting controls.
+Use `LT_LIGHTCAL=0` to disable Stage 11's changes (the prior GLES cap remains).
+No activation variables are required for normal lighting stages. Original Windows colour/gamma
 equivalence and Raspberry Pi 5 performance still need real-game verification.

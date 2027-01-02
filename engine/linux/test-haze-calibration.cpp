@@ -6,12 +6,6 @@
 int main()
 {
     using namespace LTHaze;
-    assert(Selectors(nullptr).empty());
-    assert(!Matches(Selectors(" , "), "SFX\\Smoke\\gray.dtx"));
-    const auto list=Selectors(" smoke , Tex/glow/roomfog.dtx ");
-    assert(Matches(list,"SFX\\SMOKE\\gray.dtx"));
-    assert(Matches(list,"TEX\\GLOW\\ROOMFOG.DTX"));
-    assert(!Matches(list,"SFX\\Flares\\spark.dtx"));
     assert(Setting("bad",.65f,0,1)==.65f);
     assert(Setting("nan",.65f,0,1)==.65f);
     assert(Setting("3",.65f,0,1)==1.0f);
@@ -21,8 +15,6 @@ int main()
     assert(SafeLevel(6,16,128)==1);
     assert(SafeLevel(6,8,8)==0);
     assert(SafeLevel(0,256,256)==0);
-    assert(Matches(Selectors("Spr0031.spr"),"spr\\spr0031.spr"));
-    assert(!Matches(Selectors("Spr0031.spr"),"Spr\\Spr0033.spr"));
     std::vector<unsigned char> flat(8*8*4);
     for (size_t j=0;j<flat.size();j+=4)
     { flat[j]=100; flat[j+1]=160; flat[j+2]=230; flat[j+3]=120; }

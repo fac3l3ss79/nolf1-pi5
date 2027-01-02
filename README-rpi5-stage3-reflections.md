@@ -15,7 +15,6 @@ Controls:
 - `LT_GPU_REFLECTION_MAX=768`: cap longest side (existing switch).
 - `LT_GLES_REFLECTION_NOSCISSOR=1`: keep resolution optimization but disable cropping.
 - `LT_GLES_LEGACY_REFLECTIONS=1`: restore previous full-size/capped reflections.
-- `LT_GLES_REFLECTION_TRACE=1`: log target and crop sizes periodically.
 
 No game assets changed. Test water, mirrors and the Helsinki moon/reflection
 with default and legacy settings at the same camera pose.

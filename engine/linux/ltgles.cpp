@@ -648,14 +648,6 @@ bool LTMetal_BeginReflection(int slot,int w,int h){
         if(ex<=sx||ey<=sy){sx=sy=0;ex=w;ey=h;}
         glScissor(sx,sy,ex-sx,ey-sy);
     }
-    if(on("LT_GLES_REFLECTION_TRACE")){
-        static unsigned passes=0;
-        if(passes++%120==0){
-            printf("[GLES-REFLECTION] slot %d target %dx%d (parent %dx%d) raster %dx%d at %d,%d [%.0f%%]\n",
-                   slot,w,h,vp.w,vp.h,ex-sx,ey-sy,sx,sy,100.0*(ex-sx)*(ey-sy)/(double(w)*h));
-            fflush(stdout);
-        }
-    }
     return true;
 }
 void LTMetal_EndReflection(){restoreParent();}

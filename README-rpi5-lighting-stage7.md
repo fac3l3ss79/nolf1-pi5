@@ -12,19 +12,9 @@ git apply /path/to/NOLF1-RPi5-Lighting-Stage7-Default.patch
 ./engine/build_linux.sh clean -j 4
 ```
 
-With the newly built binaries in your game directory, use your normal
-launch command and add:
-```sh
-LT_MODELLOCAL_OCCLUSION_TRACE=1 \
-LT_LIGHTTRACE=VIEWMODEL LT_GLES=1 LT_WINDOW=1 LT_REALTIME=1 LT_FULLSCREEN=1 \
-./nolf1 2>&1 | tee nolf-local-occlusion.log
-```
-
 Default is ON (unset or empty variable). Explicit `LT_MODELLOCAL_OCCLUSION=0`
 is the A/B control; `1` explicitly enables it. Unknown non-empty values
-retain legacy lighting. No extra variables are needed for normal play;
-tracing stays opt-in. The launcher can also be used with the same variables. Filter `[MODELOCC]` in the
-log for individual visible/blocked sources and periodic frame ray counts.
+retain legacy lighting. No extra variables are needed for normal play.
 
 - Only lit character and eligible Stage 6B viewmodel candidates.
 - Authored static Light/DirLight with ClipLight (SDK default true); ObjectLight
@@ -50,9 +40,7 @@ Suggested tests: move across a doorway near an authored light; compare
 open vs closed; check glass and invisible blockers; repeat in the Morocco
 safe house and Berlin at night. Check that daylight still looks the same,
 that the weapon stays lit outdoors, and that performance remains acceptable.
-If the trace records zero tests, no eligible direct local source was selected
-in that sample (ambient-grid sources are not traced). Do not use global
-brightness changes to compensate.
+Do not use global brightness changes to compensate.
 
 CPU regression test (synthetic geometry, no game assets or display):
 ```sh

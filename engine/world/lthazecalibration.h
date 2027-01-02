@@ -18,33 +18,6 @@ inline std::string Normalise(std::string s)
     return s;
 }
 
-inline std::vector<std::string> Selectors(const char* list)
-{
-    std::vector<std::string> out;
-    if (!list) return out;
-    const std::string s(list);
-    for (size_t start=0; start<s.size();)
-    {
-        const size_t end=s.find(',',start);
-        std::string token=s.substr(start,end==std::string::npos ? end : end-start);
-        const size_t first=token.find_first_not_of(" \t");
-        if (first!=std::string::npos)
-            out.push_back(Normalise(token.substr(first,token.find_last_not_of(" \t")-first+1)));
-        if (end==std::string::npos) break;
-        start=end+1;
-    }
-    return out;
-}
-
-inline bool Matches(const std::vector<std::string>& selectors,const std::string& path)
-{
-    if (selectors.empty()) return false;
-    const std::string name=Normalise(path);
-    for (const auto& selector:selectors)
-        if (!selector.empty() && name.find(selector)!=std::string::npos) return true;
-    return false;
-}
-
 inline float Setting(const char* text,float fallback,float low,float high)
 {
     if (!text || !*text) return fallback;
@@ -109,14 +82,6 @@ inline float RoomContrast(const char* value)
     return Setting(value,1.80f,0.0f,3.0f);
 }
 
-inline bool RoomTraceEnabled()
-{
-    static const bool enabled=[] {
-        const char* value=std::getenv("LT_HAZE_ROOM_TRACE");
-        return value && std::string(value)=="1";
-    }();
-    return enabled;
-}
 
 // The Pi capture of S4 showed the opposite screen-space drift from the
 // reference. Reverse the signed pan displacement, not the authored origin

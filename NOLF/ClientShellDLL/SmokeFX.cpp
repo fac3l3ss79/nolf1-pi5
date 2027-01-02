@@ -114,11 +114,6 @@ LTBOOL CSmokeFX::CreateObject(ILTClient *pClientDE)
             a = 1.0f - powf(1.0f - fminf(1.0f, fmaxf(0.0f, a)), 1.0f / density);
             b = 1.0f - powf(1.0f - fminf(1.0f, fmaxf(0.0f, b)), 1.0f / density);
         }
-        if (getenv("LT_SMOKETRACE"))
-            printf("[SMOKE] %s: density %.2f scale %.2f interval %.4f, radius %.3f (UI %u), alpha %.3f..%.3f\n",
-                   m_pTextureName, density, scale, m_fParticleCreateDelta,
-                   width ? m_fRadius / width : m_fRadius, width,
-                   m_basecs.fStartParticleAlpha, m_basecs.fEndParticleAlpha);
     }
 #endif
     LTBOOL bRet = CBaseParticleSystemFX::CreateObject(pClientDE);

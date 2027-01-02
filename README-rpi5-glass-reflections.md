@@ -20,7 +20,7 @@ true planar reflection. Ordinary sprites, water,
 mirrors, non-glass textures and additive indicators are excluded.
 
 The renderer does not supply reflection images for materials without
-DTX EnvMap links. A trace can diagnose whether a material has such a link.
+DTX EnvMap links.
 
 ## Test on Pi
 
@@ -28,31 +28,8 @@ Build as usual; G1 is enabled by default on Linux at strength 0.25
 (confirmed visually on Raspberry Pi 5). No environment variables are
 needed to enable it. Environment Map must remain enabled in the game.
 
-For an optional diagnostic run:
-
-```bash
-env -u LT_NOENVMAP LT_GLASS_REFLECTIONS=1 \
-  LT_GLASS_REFLECTION_STRENGTH=0.25 LT_GLASS_TRACE=1 \
-  LT_ENVTRACE=1 LT_WORLD_PICK_TRACE=1 \
-  ./run-rpi5.sh "$HOME/Jogos/No One Lives Forever" 2>&1 | tee "$HOME/nolf-glass-g1.log"
-```
-
-Ensure Environment Map is enabled in the game's advanced display options.
-Aim the crosshair at the transparent portion of the affected display case
-(not its frame or warning stripe), pause briefly, then move sideways and
-look at the pane from another angle. Repeat on another glass pane if
-possible. The existing world-pick diagnostic is sampled every 0.75 seconds.
-It lists geometrical hits, not alpha-aware pixel hits.
-
-```bash
-grep -E 'client entering|\[GLASS-REFLECT\]|\[GLASS-PICK\]|\[ENV\]' "$HOME/nolf-glass-g1.log" | sort -u
-```
-
-* linked-env=1, applied=1: the additional layer has a loaded texture.
-* linked-env=0: no loaded authored link was found; do not assume a material
-  is reflective simply because it has a glass filename.
-* env-enabled=0: enable Environment Map and unset LT_NOENVMAP.
-* glass-path=0: G1 has not selected this material.
+Aim at the transparent portion of a display case, then move sideways and
+check that reflections change with viewing angle without hiding the contents.
 
 LT_GLASS_REFLECTION_STRENGTH is 0..0.5, default 0.25.
 Set LT_GLASS_REFLECTIONS=0 for the previous appearance, or unset it

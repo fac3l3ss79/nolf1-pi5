@@ -37,14 +37,6 @@ inline bool Enabled()
 #endif
 }
 
-inline bool TraceEnabled()
-{
-    static const bool enabled=[] {
-        const char* text=std::getenv("LT_GLASS_TRACE");
-        return text && std::string(text)=="1";
-    }();
-    return enabled;
-}
 
 inline float Strength(const char* text)
 {

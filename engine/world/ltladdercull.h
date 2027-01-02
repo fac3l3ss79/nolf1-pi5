@@ -38,28 +38,6 @@ namespace LTLadderCull
 
     // Diagnostic override: comma-separated exact material basenames. No
     // wildcard or substring matches, so ordinary textures remain unaffected.
-    inline bool ListedMaterial(const std::string& path, const char* list)
-    {
-        if (!list || !*list) return false;
-        const std::string name = MaterialName(path);
-        const std::string entries(list);
-        size_t start = 0;
-        while (start < entries.size())
-        {
-            const size_t end = entries.find(',', start);
-            const std::string entry = entries.substr(start, end == std::string::npos
-                                                     ? end : end-start);
-            const size_t first = entry.find_first_not_of(" \t");
-            if (first != std::string::npos)
-            {
-                const size_t last = entry.find_last_not_of(" \t");
-                if (name == MaterialName(entry.substr(first,last-first+1))) return true;
-            }
-            if (end == std::string::npos) break;
-            start = end+1;
-        }
-        return false;
-    }
 
     struct Box { float lo[3], hi[3]; };
 

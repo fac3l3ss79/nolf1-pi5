@@ -20,14 +20,6 @@ namespace LTLightCalibration
         return enabled;
     }
 
-    inline bool Trace()
-    {
-        static const bool trace = [] {
-            const char* p = std::getenv("LT_LIGHTCAL_TRACE");
-            return p && std::strcmp(p, "1") == 0;
-        }();
-        return trace;
-    }
 
     inline bool ReadFloat(const char* p, float& value)
     {

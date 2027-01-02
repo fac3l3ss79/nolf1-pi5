@@ -10,9 +10,6 @@ int main()
     assert(!NamedMaterial("Tex/ladder_materials/wood.dtx"));
     assert(!NamedMaterial("Tex/Trans/chainlink.dtx"));
     assert(!NamedMaterial("Tex/wall.dtx"));
-    assert(ListedMaterial("Tex/Trans/MT123.DTX", "other.dtx, mt123.dtx "));
-    assert(!ListedMaterial("Tex/Trans/MT123.DTX", "mt12.dtx,123.dtx"));
-    assert(!ListedMaterial("Tex/Trans/MT123.DTX", nullptr));
 
     // Actual reported surface flags; asset-free positive and negative checks.
     const std::string w = "Worlds\\m06s01";

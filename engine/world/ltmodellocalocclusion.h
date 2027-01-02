@@ -22,14 +22,6 @@ namespace LTModelLocalOcclusion
         }();
         return enabled;
     }
-    inline bool Trace()
-    {
-        static const bool trace = [] {
-            const char* p = std::getenv("LT_MODELLOCAL_OCCLUSION_TRACE");
-            return p && std::strcmp(p, "1") == 0;
-        }();
-        return trace;
-    }
     // ClipLight defaults true for Light/DirLight, but ObjectLight has no
     // such property and may deliberately illuminate through geometry.
     inline bool StaticClips(bool ordinaryOrSpot, const bool* authored)
@@ -64,11 +56,11 @@ namespace LTModelLocalOcclusion
     }
     struct Budget
     {
-        unsigned tested = 0, blocked = 0, skipped = 0;
+        unsigned tested = 0;
         bool Take(unsigned& modelTested)
         {
             if (modelTested >= kMaxPerModel || tested >= kMaxPerFrame)
-            { ++skipped; return false; }
+            return false;
             ++modelTested; ++tested;
             return true;
         }

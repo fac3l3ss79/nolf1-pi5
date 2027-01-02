@@ -3499,13 +3499,6 @@ static LTRESULT SC_FitPolyGrid(HLOCALOBJ hObj, LTVector* pMin, LTVector* pMax,
                      (pMax->y - pMin->y) / 254.0f,
                      (pMax->z - pMin->z) / (float)(pg->m_H - 1));
     }
-    // LT_PGTRACE=1 -- every grid fitted: its box and size.
-    if (getenv("LT_PGTRACE") && pg)
-    {
-        printf("[PG] %ux%u grid fitted to (%.0f %.0f %.0f)..(%.0f %.0f %.0f)\n", pg->m_W, pg->m_H,
-               pMin->x, pMin->y, pMin->z, pMax->x, pMax->y, pMax->z);
-        fflush(stdout);
-    }
     return pg ? LT_OK : LT_ERROR;
 }
 
@@ -4061,7 +4054,6 @@ public:
         else if (!(p->m_Flags & FLAG_VISIBLE)) return false;
 
         out.m_sTexture = SC_ParticleTexture(ps);
-        out.m_sTextureSource = ps->m_sTexture;
         for (int k = 0; k < 3; ++k) out.m_Colour[k] = p->m_Color[k];
         out.m_fAlpha   = p->m_Color[3];
         out.m_nBlendOp = (p->m_Flags2 & FLAG2_ADDITIVE) ? 1 : ((p->m_Flags2 & FLAG2_MULTIPLY) ? 2 : 0);
@@ -4130,7 +4122,6 @@ public:
         const LTSceneObject* p = m_Sprites[i];
         // In a mirror: never FLAG2_PORTALINVISIBLE (the player-view FX, 5df).
         if (LTWorldPortalPass() && (p->m_Flags2 & FLAG2_PORTALINVISIBLE)) return false;
-        out.m_Draw.m_sSpriteSource = p->m_sFilename;
         out.m_Draw.m_sSprite  = SC_SpriteFrame(p->m_sFilename, p->m_fSprMs);   // its frame now (5em)
         out.m_Draw.m_fScaleX  = p->m_Scale[0] > 0.0f ? p->m_Scale[0] : 1.0f;
         out.m_Draw.m_fScaleY  = p->m_Scale[1] > 0.0f ? p->m_Scale[1] : 1.0f;

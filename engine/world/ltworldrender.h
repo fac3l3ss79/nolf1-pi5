@@ -257,7 +257,6 @@ bool LTEyeFromClip(const float* pMVP16, float* pEye3);
 struct LTSpriteDraw
 {
     std::string m_sSprite;      // resolved draw frame, or .spr
-    std::string m_sSpriteSource; // original object filename; does not drive animation
     float       m_fScaleX;      // ScaleX / ScaleY, default 0.5 as the class does
     float       m_fScaleY;
     float       m_Colour[3];    // 0..1, the object's Color / 255
@@ -553,7 +552,6 @@ struct LTDynamicParticle
 struct LTDynamicParticles
 {
     std::string         m_sTexture;         // draw frame .dtx or still .spr
-    std::string         m_sTextureSource;   // original particle-system texture name
     float               m_Colour[3];        // SetObjectColor r g b, 0..1
     float               m_fAlpha = 1.0f;    // SetObjectColor a
     int                 m_nBlendOp = 0;     // 0 over, 1 additive, 2 multiply
@@ -1068,20 +1066,12 @@ private:
     // of objects at a dozen different alphas. Same argument as the model
     // cache's alpha key; 34 distinct colour+alpha combinations exist over all
     // 5,191 placements, so the cache stays small.
-    // Optional, texture-selected calibration of ordinary source-over haze.
-    const LT3DTexture*  GetHazeBlendTexture(const std::string& sName,
-                                            const char* kind, const std::string& source = {},
-                                            bool roomGrid = false);
+    const LT3DTexture* GetRoomHazeTexture(const std::string& name, const std::string& source);
     const LT3DTexture*  GetSpriteTexture(const std::string& sName,
                                          float fAlpha, int nBlendOp,
                                          const std::string& source = {}, bool roomGrid = false);
     const LT3DTexture* GetWaterSurfaceTexture(const std::string& name, float alpha);
     std::string HazeSpriteFrame(const std::string& name) const;
-    bool HazeSelected(const std::string& frame, const std::string& source = {}) const;
-    void TraceHazeDraw(const char* kind,const std::string& name,const std::string& source,
-                       float sx,float sy,float z,float alpha,int blend,
-                       const LT3DTexture* tex);
-
     // A plain WHITE texture with one object's alpha and blend op -- for
     // geometry the game gave colours but no texture (an untextured PolyGrid:
     // M05S01's `gloop`), so it still goes through the blended rasteriser.
@@ -1214,8 +1204,6 @@ private:
 
     bool                IsTwoSidedBrush(const LTWorldModelHeader& m) const;
     void                BuildLadderCull(const char* worldName);
-    void                TraceWorldPick(const float* eye, const float* at,
-                                       const ILTWorldModelXform* xform, const char* backend);
     bool                Drawable(const LTWorldModelHeader& m) const;
     // ...and, per frame, whether the brush's OBJECT is visible right now
     // (ILTWorldModelXform::IsModelHidden). Every draw pass uses this one.
@@ -1299,7 +1287,6 @@ private:
                                     struct LT3DDynLights& out) const;
     std::vector<LTDynamicLight>             m_FrameLights;
     mutable LTModelLocalOcclusion::Budget   m_LocalOcclusionBudget;
-    unsigned                                m_LocalOcclusionFrames = 0;
 
     CLTFileMgr*                             m_pFileMgr;
     CLTWorld                                m_World;
@@ -1594,8 +1581,6 @@ private:
     bool                                    m_bLoaded;
     std::string                             m_sError;
     std::string                             m_sHazeWorld;
-    std::set<std::string>                   m_HazeDrawSeen;
-    bool                                    m_bWaterReported=false;
 
     friend class CLTVisCulledObjects;
 };

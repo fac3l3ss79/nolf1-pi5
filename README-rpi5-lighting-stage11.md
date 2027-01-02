@@ -36,8 +36,8 @@ until measured. Stage 9 remains reverted.
 
 ## Test
 
-Run your usual command; Stage 11 is enabled by default. Set
-LT_LIGHTCAL_TRACE=1 to log calibration controls. LT_LIGHTCAL=0 disables
+Run your usual command; Stage 11 is enabled by default.
+LT_LIGHTCAL=0 disables
 Stage 11's CPU, model-fill and live-control changes, retaining the already
 published GLES highlight protection. LT_LM_HIGHLIGHT_CAP keeps the existing
 meaning (1 by default, 0 disables protection, 1..2 permits a higher world

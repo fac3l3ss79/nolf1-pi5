@@ -15,7 +15,6 @@
 #include "lthazecalibration.h"
 #include "ltwaterpolygrid.h"
 #include "ltglassreflection.h"
-#include "ltworldpick.h"
 #include "ltskyfog.h"
 #include "ltworldcollide.h"
 #include "ltmodeldraw.h"
@@ -980,7 +979,6 @@ bool CLTWorldScene::ResolveObjectSpriteFile(size_t i, LTSpriteDraw& out, bool* p
 
     out = LTSpriteDraw();
     out.m_sSprite = pF->m_sString;
-    out.m_sSpriteSource = pF->m_sString;
 
     if (const LTWorldProperty* p = obj[i].Find("ScaleX")) out.m_fScaleX = p->m_fReal;
     if (const LTWorldProperty* p = obj[i].Find("ScaleY")) out.m_fScaleY = p->m_fReal;
@@ -1477,14 +1475,6 @@ const LT3DTexture* CLTWorldScene::GetTexture(const std::string& sName, bool bBle
                 pC->m_Tex.m_pEnvMap = GetTexture(sEnv);
                 pC->m_Tex.m_bEnvBaseAlpha = dtx.AlphaIsMeaningful()
                                             || (dtx.GetIFlags() & CLTDtx::kPrefer4444) != 0;
-                // LT_ENVTRACE=1 -- each texture given an env map, as it loads.
-                if (getenv("LT_ENVTRACE"))
-                {
-                    printf("[ENV] %s -> %s%s, base alpha %s\n", sName.c_str(), sEnv.c_str(),
-                           pC->m_Tex.m_pEnvMap ? "" : " (NOT LOADED)",
-                           pC->m_Tex.m_bEnvBaseAlpha ? "counts" : "reads 1");
-                    fflush(stdout);
-                }
             }
             break;
         }
@@ -1493,7 +1483,7 @@ const LT3DTexture* CLTWorldScene::GetTexture(const std::string& sName, bool bBle
 }
 
 
-// A .spr is a frame list, not pixels. Resolve only for selected/debug FX;
+// A .spr is a frame list, not pixels. Resolve only for the selected room FX;
 // ordinary draw calls keep their existing frame/timing path unchanged.
 std::string CLTWorldScene::HazeSpriteFrame(const std::string& name) const
 {
@@ -1507,77 +1497,23 @@ std::string CLTWorldScene::HazeSpriteFrame(const std::string& name) const
     return path && *path ? path : name;
 }
 
-bool CLTWorldScene::HazeSelected(const std::string& frame,const std::string& source) const
-{
-    static const auto selectors=LTHaze::Selectors(getenv("LT_HAZE_TEXTURES"));
-    static const auto worlds=LTHaze::Selectors(getenv("LT_HAZE_WORLD"));
-    return !selectors.empty() && (worlds.empty() || LTHaze::Matches(worlds,m_sHazeWorld)) &&
-           (LTHaze::Matches(selectors,frame) || LTHaze::Matches(selectors,source));
-}
-
-// Render-time trace rather than preload: shows actual submitted FX, and
-// whether a room-filling object is a large sprite or a particle. Separate
-// large and small examples of the same texture without logging every frame.
-void CLTWorldScene::TraceHazeDraw(const char* kind,const std::string& name,
-                                  const std::string& source,float sx,float sy,
-                                  float z,float alpha,int blend,const LT3DTexture* tex)
-{
-    static const bool trace=[] {
-        const char* val=getenv("LT_HAZE_TRACE");
-        return val && strcmp(val,"1")==0;
-    }();
-    if (!trace || !tex || !(alpha>0.0f)) return;
-    const std::string& origin=source.empty()?name:source;
-    const bool large=std::min(sx,sy)>=24.0f &&
-                     std::max(sx,sy)>=0.35f*std::max(4.0f,z);
-    const std::string key=std::string(kind)+"|"+LTHaze::Normalise(origin)+"|"+(large?"large":"small");
-    if (!m_HazeDrawSeen.insert(key+"|"+std::to_string(blend)).second) return;
-    const std::string frame=HazeSpriteFrame(name);
-    printf("[HAZE-DRAW] world=%s kind=%s source=%s frame=%s half=%.1fx%.1f z=%.1f alpha=%.3f blend=%d %s %s\n",
-           m_sHazeWorld.c_str(),kind,origin.c_str(),frame.c_str(),sx,sy,z,alpha,blend,
-           large?"large":"small",blend==0 && HazeSelected(frame,origin)?"selected":"unchanged");
-    fflush(stdout);
-}
-
 // One immutable filtered texture per resolved frame, shared by alpha
 // variants. World BSP .spr aliases still use the original animated path.
-const LT3DTexture* CLTWorldScene::GetHazeBlendTexture(const std::string& sName,
-                                                     const char* kind,
-                                                     const std::string& source, bool roomGrid)
+const LT3DTexture* CLTWorldScene::GetRoomHazeTexture(const std::string& sName,
+                                                      const std::string& source)
 {
     const LT3DTexture* base=GetTexture(sName,true);
-    static const bool trace=[] {
-        const char* val=getenv("LT_HAZE_TRACE");
-        return val && strcmp(val,"1")==0;
-    }();
-    if (!base) return base;
-    const bool selected=roomGrid || HazeSelected(sName,source);
-    const bool eligible=!EndsWith(sName,".spr") && base->m_pRGBA &&
-                        base->m_Width>0 && base->m_Height>0;
-    if (trace && selected)
-    {
-        const std::string key="selected|"+sName+"|"+source+"|"+kind;
-        if (m_HazeDrawSeen.insert(key).second)
-        {
-            printf("[HAZE] %s source=%s frame=%s %dx%d %s\n",
-                   kind,source.empty()?sName.c_str():source.c_str(),sName.c_str(),
-                   base->m_Width,base->m_Height,eligible?"selected":"alias-skipped");
-            fflush(stdout);
-        }
-    }
-    if (!selected || !eligible) return base;
-    static const int requested=int(LTHaze::Setting(getenv("LT_HAZE_SOFTEN"),3,0,6));
+    if (!base || EndsWith(sName,".spr") || !base->m_pRGBA ||
+        base->m_Width<=0 || base->m_Height<=0) return base;
     static const int roomLevel=int(LTHaze::Setting(getenv("LT_HAZE_ROOM_SOFTEN"),5,0,6));
-    const int level=LTHaze::SafeLevel(roomGrid?roomLevel:requested,base->m_Width,base->m_Height);
-    static const float generalOpacity=LTHaze::Setting(getenv("LT_HAZE_ALPHA"),0.65f,0,1);
-    static const float roomOpacity=LTHaze::Setting(getenv("LT_HAZE_ROOM_ALPHA"),0.65f,0,1);
-    const float opacity=roomGrid?roomOpacity:generalOpacity;
-    const bool dynamicRoom=roomGrid && LTHaze::DynamicRoomEnabled() && LTHaze::DynamicRoomSource(source);
+    const int level=LTHaze::SafeLevel(roomLevel,base->m_Width,base->m_Height);
+    static const float opacity=LTHaze::Setting(getenv("LT_HAZE_ROOM_ALPHA"),0.65f,0,1);
+    const bool dynamicRoom=LTHaze::DynamicRoomEnabled() && LTHaze::DynamicRoomSource(source);
     static const float detailMix=LTHaze::Setting(getenv("LT_HAZE_ROOM_DETAIL"),0.65f,0,1);
     static const float contrast=LTHaze::RoomContrast(getenv("LT_HAZE_ROOM_CONTRAST"));
     const int detailLevel=std::min(level,LTHaze::SafeLevel(3,base->m_Width,base->m_Height));
     if (!dynamicRoom && !level && opacity==1.0f) return base;
-    const std::string key=sName+(dynamicRoom?"|roomhazev4cal":roomGrid?"|roomhazecal":"|hazecal");
+    const std::string key=sName+(dynamicRoom?"|roomhazev4cal":"|roomhazecal");
     auto it=m_Textures.find(key);
     if (it!=m_Textures.end()) return &it->second->m_Tex;
 
@@ -1591,7 +1527,7 @@ const LT3DTexture* CLTWorldScene::GetHazeBlendTexture(const std::string& sName,
         const int broad=std::max(0,level-mip);
         return dynamicRoom
             ? LTHaze::RoomFilter(src,w,h,broad,std::max(0,detailLevel-mip),detailMix,contrast,opacity)
-            : LTHaze::Filter(src,w,h,broad,opacity,roomGrid);
+            : LTHaze::Filter(src,w,h,broad,opacity,true);
     };
     entry->m_RGBA=filter(base->m_pRGBA,base->m_Width,base->m_Height,0);
     t.m_pRGBA=entry->m_RGBA.data();
@@ -1608,26 +1544,6 @@ const LT3DTexture* CLTWorldScene::GetHazeBlendTexture(const std::string& sName,
     t.m_fConstAlpha=t.m_bTexAlpha ? 1.0f : entry->m_RGBA[3]/255.0f;
     t.m_bFullyTransparent=FullyTransparentAt(entry->m_RGBA,1.0f/255.0f);
     m_Textures[key]=entry;
-    if (!roomGrid || trace || LTHaze::RoomTraceEnabled())
-    {
-        printf("[%s] calibrated source=%s frame=%s soften=%d opacity=%.2f world=%s\n",
-               roomGrid?"HAZE-ROOM":"HAZE",
-               source.empty()?sName.c_str():source.c_str(),sName.c_str(),level,opacity,m_sHazeWorld.c_str());
-        if (dynamicRoom)
-        {
-            unsigned lo=255,hi=0;
-            double sum=0.0;
-            for (size_t q=3;q<entry->m_RGBA.size();q+=4)
-            {
-                const unsigned v=entry->m_RGBA[q];
-                lo=std::min(lo,v); hi=std::max(hi,v); sum+=v;
-            }
-            printf("[HAZE-DETAIL] source=%s frame=%s broad=%d detail=%d mix=%.2f contrast=%.2f alpha-range=%u..%u mean=%.1f\n",
-                   source.c_str(),sName.c_str(),level,detailLevel,detailMix,contrast,lo,hi,
-                   sum/(entry->m_RGBA.size()/4));
-        }
-        fflush(stdout);
-    }
     return &t;
 }
 
@@ -1649,29 +1565,19 @@ const LT3DTexture* CLTWorldScene::GetSpriteTexture(const std::string& sName,
                                                    float fAlpha, int nBlendOp,
                                                    const std::string& source, bool roomGrid)
 {
-    // Match the source sprite as well as the resolved frame. The latter is
-    // immutable and keyed separately, so selecting one .spr neither freezes
-    // its animation nor changes a different sprite sharing the same frame.
-    std::string frame=sName;
-    bool selected=false;
-    static const bool enabled=!LTHaze::Selectors(getenv("LT_HAZE_TEXTURES")).empty();
-    if ((enabled || roomGrid) && nBlendOp==0)
-    {
-        frame=HazeSpriteFrame(sName);
-        selected=roomGrid || HazeSelected(frame,source.empty()?sName:source);
-        if (!selected) frame=sName;
-    }
+    const bool selected=roomGrid && nBlendOp==0;
+    const std::string frame=selected?HazeSpriteFrame(sName):sName;
     char aKey[64];
     snprintf(aKey, sizeof aKey, "|sprite|a%.4f|b%d", fAlpha, nBlendOp);
     const bool dynamicRoom=roomGrid && LTHaze::DynamicRoomEnabled() && LTHaze::DynamicRoomSource(source);
-    const std::string sKey = frame + aKey + (dynamicRoom?"|roomhazev4":roomGrid?"|roomhazev3":selected?"|hazev2":"");
+    const std::string sKey = frame + aKey + (dynamicRoom?"|roomhazev4":roomGrid?"|roomhazev3":"");
 
     std::map<std::string, CachedTex*>::iterator it = m_Textures.find(sKey);
     if (it != m_Textures.end())
         return it->second->m_bValid ? &it->second->m_Tex : 0;
 
     const LT3DTexture* pBase = selected
-        ? GetHazeBlendTexture(frame,roomGrid?"polygrid":"sprite/particle",source.empty()?sName:source,roomGrid)
+        ? GetRoomHazeTexture(frame,source.empty()?sName:source)
         : GetTexture(sName,true);
 
     CachedTex* pC = new CachedTex();
@@ -1796,7 +1702,7 @@ const LT3DTexture* CLTWorldScene::GetWaterSurfaceTexture(const std::string& name
 
 const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName, float fAlpha)
 {
-    const std::string sKey = sName + "|objalpha" + (HazeSelected(sName)?"|hazev2":"");
+    const std::string sKey = sName + "|objalpha";
 
     CachedTex* pC = 0;
     std::map<std::string, CachedTex*>::iterator it = m_Textures.find(sKey);
@@ -1805,7 +1711,7 @@ const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName
     {
         // ⚠️ AN ALIAS of the blended entry -- same pixels, no second decode,
         // and it lives as long as the scene, as GetSpriteTexture's do.
-        const LT3DTexture* pBase = GetHazeBlendTexture(sName,"object-alpha");
+        const LT3DTexture* pBase = GetTexture(sName,true);
         pC = new CachedTex();
         pC->m_nSurfaceType = -1;
         pC->m_bValid = (pBase != 0);
@@ -1813,7 +1719,6 @@ const LT3DTexture* CLTWorldScene::GetObjectAlphaTexture(const std::string& sName
         if (pBase)
         {
             pC->m_Tex = *pBase;
-            if (pBase != GetTexture(sName,true)) pC->m_Tex.m_pPixelOwner=pBase;
             pC->m_Tex.m_bAlphaTest = false;
             pC->m_Tex.m_bBlend     = true;
             pC->m_Tex.m_nBlendOp   = 0;
@@ -2025,7 +1930,7 @@ void CLTWorldScene::DrawSpriteQuad(const LT3DTarget& t, const float* pMVP,
                                    const float* pFwd3, const float* pEye3,
                                    Stats& st, ILTWorldGeomSink* pSink)
 {
-    const LT3DTexture* pTex = GetSpriteTexture(sd.m_sSprite, sd.m_fAlpha, sd.m_nBlendOp,sd.m_sSpriteSource);
+    const LT3DTexture* pTex = GetSpriteTexture(sd.m_sSprite, sd.m_fAlpha, sd.m_nBlendOp);
     if (!pTex || pTex->m_Width <= 0 || pTex->m_Height <= 0) return;
 
     // Distance along the view direction, which is what both the glow factor
@@ -2057,8 +1962,6 @@ void CLTWorldScene::DrawSpriteQuad(const LT3DTarget& t, const float* pMVP,
         fSizeY *= fFactor;
     }
 
-    TraceHazeDraw("sprite",sd.m_sSprite,sd.m_sSpriteSource,fSizeX,fSizeY,fZ,
-                  sd.m_fAlpha,sd.m_nBlendOp,pTex);
     float c[3] = { pPos3[0], pPos3[1], pPos3[2] };
     float fScaleBias = 1.0f;
 
@@ -2235,7 +2138,7 @@ void CLTWorldScene::PreloadParticleTextures(const ILTWorldDynamicObjects* pDyn)
         LTDynamicParticles ps;
         if (!pDyn->GetParticleSystem(i, ps)) continue;
         for (int k = 1; k <= kParticleAlphaSteps; ++k)
-            GetSpriteTexture(ps.m_sTexture, (float)k / (float)kParticleAlphaSteps, ps.m_nBlendOp,ps.m_sTextureSource);
+            GetSpriteTexture(ps.m_sTexture, (float)k / (float)kParticleAlphaSteps, ps.m_nBlendOp);
     }
 }
 
@@ -2279,11 +2182,10 @@ void CLTWorldScene::DrawParticles(const LT3DTarget& t, const float* pMVP,
         float fZ = 0.0f;
         for (int k = 0; k < 3; ++k) fZ += (q.m_Pos[k] - pEye3[k]) * pFwd3[k];
         if (fZ < kNearZ) continue;
-        const LT3DTexture* pTex = GetSpriteTexture(ps.m_sTexture, a, ps.m_nBlendOp,ps.m_sTextureSource);
+        const LT3DTexture* pTex = GetSpriteTexture(ps.m_sTexture, a, ps.m_nBlendOp);
         if (!pTex || pTex->m_Width <= 0 || pTex->m_Height <= 0) return;
 
         const float h = 2.0f * q.m_fSize;
-        TraceHazeDraw("particle",ps.m_sTexture,ps.m_sTextureSource,h,h,fZ,a,ps.m_nBlendOp,pTex);
         float W[4][3];
         for (int k = 0; k < 3; ++k)
         {
@@ -2429,33 +2331,6 @@ void CLTWorldScene::DrawPolyGrid(const LT3DTarget& t, const float* pMVP,
                               ? GetWhiteTexture(pg.m_fAlpha, pg.m_nBlendOp)
                               : GetSpriteTexture(pg.m_sSprite, pg.m_fAlpha, pg.m_nBlendOp,
                                                  roomGrid?source:std::string{},roomGrid);
-    if (roomGrid && pTex && LTHaze::RoomTraceEnabled() &&
-        m_HazeDrawSeen.insert("room-grid|"+LTHaze::Normalise(source)).second)
-    {
-        printf("[HAZE-ROOM] polygrid world=%s source=%s frame=%s mesh=%ux%u pos=(%.1f,%.1f,%.1f)"
-               " scale=(%.2f,%.3f,%.2f) alpha=%.3f colour=(%.2f,%.2f,%.2f) uv-repeat=(%.2f,%.2f) feather=%.2f backend=%s\n",
-               m_sHazeWorld.c_str(),source.c_str(),HazeSpriteFrame(pg.m_sSprite).c_str(),
-               pg.m_W,pg.m_H,pg.m_Pos[0],pg.m_Pos[1],pg.m_Pos[2],pg.m_Scale[0],pg.m_Scale[1],pg.m_Scale[2],
-               pg.m_fAlpha,pg.m_Colour[0],pg.m_Colour[1],pg.m_Colour[2],pg.m_xScale,pg.m_yScale,
-               LTHaze::kRoomFeather,pSink?"GPU":"CPU");
-        fflush(stdout);
-    }
-    // LT_PGTRACE=1 -- the first draw of each grid's sprite: what it is drawn with.
-    if (getenv("LT_PGTRACE"))
-    {
-        static std::set<std::string> s_Said;
-        if (s_Said.insert(pg.m_sSprite).second)
-        {
-            const float* c0 = pg.m_pTable[128];
-            printf("[PG] draw %ux%u '%s' tex %dx%d alpha %.2f op %d at (%.0f %.0f %.0f) scale (%.2f %.3f %.2f)"
-                   " colour (%.2f %.2f %.2f) table[128] (%.0f %.0f %.0f) uv %.2f,%.2f x %.2f,%.2f%s\n",
-                   pg.m_W, pg.m_H, pg.m_sSprite.c_str(), pTex ? pTex->m_Width : 0, pTex ? pTex->m_Height : 0,
-                   pg.m_fAlpha, pg.m_nBlendOp, pg.m_Pos[0], pg.m_Pos[1], pg.m_Pos[2],
-                   pg.m_Scale[0], pg.m_Scale[1], pg.m_Scale[2], pg.m_Colour[0], pg.m_Colour[1], pg.m_Colour[2],
-                   c0[0], c0[1], c0[2], pg.m_xPan, pg.m_yPan, pg.m_xScale, pg.m_yScale, pSink ? " (Metal)" : "");
-            fflush(stdout);
-        }
-    }
     if (!pTex || pTex->m_Width <= 0 || pTex->m_Height <= 0) return;
 
     const unsigned int W = pg.m_W, H = pg.m_H;
@@ -2479,19 +2354,6 @@ void CLTWorldScene::DrawPolyGrid(const LT3DTarget& t, const float* pMVP,
     const float signedMotion=motion*float(direction);
     float u0 = dynamicRoom ? LTHaze::RoomPan(pg.m_xPan,seconds,pTex->m_Width,signedMotion) : fmodf(pg.m_xPan,1.0f);
     float v0 = dynamicRoom ? LTHaze::RoomPan(pg.m_yPan,seconds,pTex->m_Height,signedMotion) : fmodf(pg.m_yPan,1.0f);
-    // Bounded diagnostics (one sample per two game-clock seconds, for the
-    // first 2 minutes) show whether the texture actually moves.
-    if (dynamicRoom && LTHaze::RoomTraceEnabled() && seconds>=0.0 && seconds<120.0 &&
-        m_HazeDrawSeen.insert("room-motion|"+std::to_string(int(seconds/2.0))).second)
-    {
-        const CLTSprite* spr=SpriteInfo(source);
-        printf("[HAZE-MOTION] world=%s source=%s clock=%.2f frames=%u fps=%u frame=%s"
-               " authored-pan=(%.2f,%.2f) uv-offset=(%.4f,%.4f) repeat=(%.3f,%.3f) motion=%.2f direction=%+d\n",
-               m_sHazeWorld.c_str(),source.c_str(),seconds,
-               spr?unsigned(spr->GetNumFrames()):0u,spr?unsigned(spr->GetFPS()):0u,
-               HazeSpriteFrame(pg.m_sSprite).c_str(),pg.m_xPan,pg.m_yPan,u0,v0,pg.m_xScale,pg.m_yScale,motion,direction);
-        fflush(stdout);
-    }
     float repeatU=pg.m_xScale, repeatV=pg.m_yScale;
     const float waterMotion=waterGrid && LTSpriteAnimEnabled()?LTWater::kMotion:0;
     if (waterGrid)
@@ -2502,19 +2364,6 @@ void CLTWorldScene::DrawPolyGrid(const LT3DTarget& t, const float* pMVP,
         u0=uv.u0; v0=uv.v0; repeatU=uv.repeatU; repeatV=uv.repeatV;
     }
     const float du=repeatU/float(W-1), dv=repeatV/float(H-1);
-    // One confirmation per world load; no recurring water trace, scans,
-    // environment reads, or diagnostic key allocations.
-    if (waterGrid && !m_bWaterReported)
-    {
-        m_bWaterReported=true;
-        printf("[WATER] permanent world=%s source=%s frame=%s mesh=%ux%u"
-               " object-alpha=%.3f draw-alpha=%.3f gain=%.2f floor=%.2f"
-               " repeat=%.2f motion=%.2f backend=%s\n",
-               m_sHazeWorld.c_str(),source.c_str(),HazeSpriteFrame(pg.m_sSprite).c_str(),W,H,
-               pg.m_fAlpha,pTex->m_fConstAlpha,LTWater::kGain,LTWater::kCoverageFloor,
-               LTWater::kRepeat,waterMotion,pSink?"GPU":"CPU");
-        fflush(stdout);
-    }
     const float k255 = 1.0f / 255.0f;
 
     for (unsigned int j = 0; j < H; ++j)
@@ -2890,29 +2739,6 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
 {
     m_LadderTwoSided.clear();
     if (getenv("LT_LEGACY_LADDER_CULL")) return;
-    const bool trace = getenv("LT_LADDER_CULL_TRACE") != nullptr;
-    const char* extraMaterials = getenv("LT_LADDER_CULL_TEXTURES");
-    // Exact world-model-index:surface-index pairs from WORLD-PICK. This
-    // diagnostic is independent of name/proximity, including visible brushes
-    // which happen to be named as ladder containers. It never makes a hidden
-    // object visible or bypasses ordinary surface/sky/mirror eligibility.
-    std::set<std::pair<size_t,size_t>> extraSurfaces;
-    if (const char* list=getenv("LT_LADDER_CULL_SURFACES"))
-    {
-        std::string entries(list);
-        size_t start=0;
-        while (start<entries.size())
-        {
-            const size_t end=entries.find(',',start);
-            const std::string entry=entries.substr(start,end==std::string::npos?end:end-start);
-            size_t model=0,surface=0;
-            char tail=0;
-            if (sscanf(entry.c_str()," %zu:%zu %c",&model,&surface,&tail)==2)
-                extraSurfaces.emplace(model,surface);
-            if (end==std::string::npos) break;
-            start=end+1;
-        }
-    }
     const auto& models = m_World.GetModels();
     std::vector<LTLadderCull::Box> volumes;
     std::set<const LTWorldModelHeader*> ladderVolumes;
@@ -2929,8 +2755,6 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
             if (!LTLadderCull::Valid(b)) continue;
             volumes.push_back(b);
             ladderVolumes.insert(&model);
-            if (trace) printf("[LADDER-CULL] volume %s: (%.1f %.1f %.1f)..(%.1f %.1f %.1f)\n",
-                              model.m_sName.c_str(), b.lo[0], b.lo[1], b.lo[2], b.hi[0], b.hi[1], b.hi[2]);
         }
     }
 
@@ -2938,14 +2762,11 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
     {
         if (!model.m_bBodyParsed || (model.m_nInfoFlags & kWIF_VISBSP) ||
             IsSkyModel(&model)) continue;
-        const size_t modelIndex=static_cast<size_t>(&model-models.data());
         const bool isVolume=ladderVolumes.count(&model)!=0;
-        if (isVolume && extraSurfaces.empty()) continue;
+        if (isVolume) continue;
         for (const auto& poly : model.m_Polys)
         {
             if (poly.m_nSurface >= model.m_Surfaces.size() || m_MirrorOfPoly.count(&poly)) continue;
-            const bool forced=!extraSurfaces.empty() && extraSurfaces.count({modelIndex,poly.m_nSurface});
-            if (isVolume && !forced) continue;
             const auto& surface = model.m_Surfaces[poly.m_nSurface];
             if (!LTLadderCull::SurfaceEligible(surface.m_nFlags) ||
                 surface.m_nTexture >= model.m_Textures.size()) continue;
@@ -2958,9 +2779,8 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
             const bool confirmedCover = LTLadderCull::ConfirmedCoverCard(
                 worldName ? worldName : "", model.m_sName, poly.m_nSurface,
                 material, surface.m_nFlags);
-            const bool named = forced || confirmedCard || confirmedCover ||
-                               LTLadderCull::NamedMaterial(material) ||
-                               LTLadderCull::ListedMaterial(material, extraMaterials);
+            const bool named = confirmedCard || confirmedCover ||
+                               LTLadderCull::NamedMaterial(material);
             bool nearby = false;
             for (const auto& volume : volumes)
                 if (LTLadderCull::FitsVolume(b, volume)) { nearby = true; break; }
@@ -2973,118 +2793,8 @@ void CLTWorldScene::BuildLadderCull(const char* worldName)
             const bool rung = LTLadderCull::NarrowRung(b);
             const bool selected = named || (nearby && (cutout || rung));
             if (selected) m_LadderTwoSided.insert(&poly);
-            if (trace)
-                printf("[LADDER-CULL] %s | %s | %s | %.1f x %.1f x %.1f%s%s%s%s%s\n",
-                       model.m_sName.c_str(), material.c_str(), selected ? "two-sided" : "one-sided",
-                       b.hi[0]-b.lo[0], b.hi[1]-b.lo[1], b.hi[2]-b.lo[2],
-                       named?" named":"", cutout?" cutout":"", rung?" rung":"",
-                       confirmedCard?" confirmed-card":"", confirmedCover?" confirmed-cover":"");
         }
     }
-    if (trace || !m_LadderTwoSided.empty())
-    {
-        printf("[LADDER-CULL] %s: %zu ladder volumes, %zu selected polygons\n",
-               worldName ? worldName : "", volumes.size(), m_LadderTwoSided.size());
-        fflush(stdout);
-    }
-}
-
-// Diagnose actual render polygons, including the ones a normal front-face
-// test would reject. A collision trace is not enough: a ladder can have a
-// separate collision brush and cutout/decorative polygons with no collision.
-void CLTWorldScene::TraceWorldPick(const float* eye, const float* at,
-                                 const ILTWorldModelXform* xform, const char* backend)
-{
-    static const bool enabled = getenv("LT_WORLD_PICK_TRACE") != nullptr;
-    if (!enabled || m_bReflecting || !eye || !at) return;
-    // Opt-in only. Max one trace every 0.75 seconds, never on a reflection.
-    using Clock = std::chrono::steady_clock;
-    static auto last = Clock::time_point{};
-    const auto now=Clock::now();
-    if (now-last<std::chrono::milliseconds(750)) return;
-    last=now;
-
-    float dir[3]={at[0]-eye[0],at[1]-eye[1],at[2]-eye[2]};
-    const float len=sqrtf(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]);
-    if (!(len>0.0001f) || !std::isfinite(len)) return;
-    for (float& d:dir) d/=len;
-    struct Hit
-    {
-        float distance, side;
-        size_t model, poly;
-        bool moved;
-    };
-    std::vector<Hit> hits;
-    const auto& models=m_World.GetModels();
-    for (size_t i=0;i<models.size();++i)
-    {
-        const auto& M=models[i];
-        if (!Drawable(M,xform) || IsSkyModel(&M)) continue;
-        float e[3]={eye[0],eye[1],eye[2]}, d[3]={dir[0],dir[1],dir[2]}, local[16];
-        const bool moved=xform && xform->GetModelTransform(M.m_sName,local);
-        if (moved)
-        {
-            // Moving world-model transforms are rigid, as in EyeInModel.
-            EyeInModel(eye,local,e);
-            for (int k=0;k<3;++k) d[k]=local[k]*dir[0]+local[4+k]*dir[1]+local[8+k]*dir[2];
-        }
-        for (size_t q=0;q<M.m_Polys.size();++q)
-        {
-            const auto& po=M.m_Polys[q];
-            if (po.m_nSurface>=M.m_Surfaces.size()) continue;
-            const auto& sf=M.m_Surfaces[po.m_nSurface];
-            if ((sf.m_nFlags & (kSURF_SKY|kSURF_INVISIBLE)) ||
-                sf.m_nTexture>=M.m_Textures.size()) continue;
-            float t;
-            if (!LTWorldPick::RayPoly(M,po,e,d,2048.0f,t)) continue;
-            float side=0;
-            if (sf.m_nPlane<M.m_Planes.size())
-            {
-                const auto& pl=M.m_Planes[sf.m_nPlane];
-                side=pl.m_Normal[0]*e[0]+pl.m_Normal[1]*e[1]+pl.m_Normal[2]*e[2]-pl.m_Dist;
-            }
-            hits.push_back({t,side,i,q,moved});
-        }
-    }
-    std::sort(hits.begin(),hits.end(),[](const Hit& a,const Hit& b)
-    {
-        if (a.distance!=b.distance) return a.distance<b.distance;
-        if (a.model!=b.model) return a.model<b.model;
-        return a.poly<b.poly;
-    });
-    printf("[WORLD-PICK] %s eye=(%.1f %.1f %.1f) dir=(%.4f %.4f %.4f) global-two-sided=%d hits=%zu\n",
-           backend,eye[0],eye[1],eye[2],dir[0],dir[1],dir[2],!LTOneSidedWorld(),hits.size());
-    // Print several hits, not just the first: a perforated texture can have
-    // a geometric intersection even at a texel that is transparent.
-    for (size_t h=0;h<hits.size() && h<8;++h)
-    {
-        const auto& hit=hits[h];
-        const auto& M=models[hit.model];
-        const auto& po=M.m_Polys[hit.poly];
-        const auto& sf=M.m_Surfaces[po.m_nSurface];
-        const auto& material=M.m_Textures[sf.m_nTexture];
-        const bool selected=m_LadderTwoSided.count(&po)!=0;
-        unsigned cached=0;
-        if (m_Static.m_bValid && hit.model<m_Static.m_Models.size())
-            for (const auto& run:m_Static.m_Models[hit.model].m_Runs)
-                cached+=static_cast<unsigned>(std::count(run.m_TriPoly.begin(),run.m_TriPoly.end(),
-                                                        static_cast<unsigned>(hit.poly)));
-        printf("[WORLD-PICK]   #%zu dist=%.2f model=%zu:%s poly=%zu surface=%u texture=%s side=%.2f flags=0x%08x selected=%d visible=%d moved=%d cached-tris=%u\n",
-               h+1,hit.distance,hit.model,M.m_sName.c_str(),hit.poly,
-               unsigned(po.m_nSurface),material.c_str(),hit.side,sf.m_nFlags,
-               int(selected),int(PolyVisible(M,hit.poly)),int(hit.moved),cached);
-        if (LTGlass::TraceEnabled())
-        {
-            const auto* opaque=GetTexture(material);
-            const auto* base=GetTexture(material,true);
-            printf("[GLASS-PICK] texture=%s transparent=%d glass-path=%d linked-env=%d env-enabled=%d base-alpha=%.3f texalpha=%d empty=%d\n",
-                   material.c_str(),int((sf.m_nFlags&kSURF_TRANSPARENT)!=0),
-                   int(LTGlass::IsGlass(material)),int(opaque && opaque->m_pEnvMap),
-                   int(LTEnvMapsEnabled()),base?base->m_fConstAlpha:0.0f,
-                   base?int(base->m_bTexAlpha):0,base?int(base->m_bFullyTransparent):0);
-        }
-    }
-    fflush(stdout);
 }
 
 bool CLTWorldScene::SetSkyPanTexture(const char* name)
@@ -3137,8 +2847,6 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
 {
     m_pFileMgr = pFileMgr;
     m_sHazeWorld = pWorldName ? pWorldName : "";
-    m_HazeDrawSeen.clear();
-    m_bWaterReported=false;
     m_bUnityLobby = false;
     m_LadderTwoSided.clear();
     m_bLoaded = false;
@@ -3158,31 +2866,6 @@ bool CLTWorldScene::Load(CLTFileMgr* pFileMgr, const char* pWorldName)
         return false;
     }
 
-    if (getenv("LT_SURFACEPAN_TRACE"))
-    {
-        unsigned count = 0;
-        for (const auto& model : m_World.GetModels())
-        {
-            if (model.m_nInfoFlags & kWIF_VISBSP) continue;
-            for (const auto& surface : model.m_Surfaces)
-                for (const auto& effect : surface.m_Effects)
-                {
-                    if (!LTSurfacePan::IsPan(effect.m_sName)) continue;
-                    LTSurfacePan pan;
-                    const bool valid = pan.Read(effect.m_sName, effect.m_sValue);
-                    const char* texture = surface.m_nTexture < model.m_Textures.size()
-                        ? model.m_Textures[surface.m_nTexture].c_str() : "<unknown>";
-                    printf("[SURFACEPAN] %s | %s | %s %s | %s\n",
-                           model.m_sName.c_str(), texture, effect.m_sName.c_str(),
-                           effect.m_sValue.c_str(), valid ? "accepted" : "unrecognized values");
-                    if (valid && pan.Active(1.0)) ++count;
-                }
-        }
-        printf("[SURFACEPAN] %s: %u moving effects, scale %.6g, units %s\n",
-               pWorldName ? pWorldName : "", count, SurfacePanScale(),
-               SurfacePanLegacyRepeats() ? "legacy repeats/sec" : "editor texels/sec");
-        fflush(stdout);
-    }
 
     std::string level = pWorldName ? pWorldName : "";
     const size_t sep = level.find_last_of("/\\");
@@ -4453,17 +4136,7 @@ void CLTWorldScene::ApplyLightingCalibration(const char* lightSaturate,
         SetDynLightConsts(sat, mode == 2.0f);
         SetModelAdd(rgb);
     }
-    static bool first = true;
-    if (LTLightCalibration::Trace() && (first || changed))
-    {
-        std::printf("[LIGHTCAL] LightSaturate=%.3f Saturate=%d lightmapScale=%.3f "
-                    "ModelAdd=%.1f %.1f %.1f invCap=%.3f bakedFill=%.3f\n",
-                    g_fDynSat, g_fDynScale == 2.0f ? 1 : 0, LTLightMapScale(),
-                    g_ModelAdd[0], g_ModelAdd[1], g_ModelAdd[2],
-                    LTLightCalibration::HighlightInvCap(), LTModelLightFill::Strength());
-        std::fflush(stdout);
-    }
-    first = false;
+
 }
 
 // ---- THE LIGHT ANIMATIONS -- d3d.ren's rule (HANDOVER 5fe) ---------------- //
@@ -4793,13 +4466,9 @@ void CLTWorldScene::UpdateLightAnims()
 void CLTWorldScene::GatherDynLights(const ILTWorldDynamicObjects* pDyn, const float* pEye3)
 {
     // One shared budget per rendered frame in either backend, including
-    // extra draw passes. Trace the preceding frame at a bounded rate.
+    // extra draw passes.
     if (LTModelLocalOcclusion::Enabled())
     {
-        if (LTModelLocalOcclusion::Trace() && (m_LocalOcclusionFrames++ % 60 == 0))
-            printf("[MODELOCC] previous frame tested=%u blocked=%u budgetSkipped=%u (cap=%u)\n",
-                   m_LocalOcclusionBudget.tested, m_LocalOcclusionBudget.blocked,
-                   m_LocalOcclusionBudget.skipped, LTModelLocalOcclusion::kMaxPerFrame);
         m_LocalOcclusionBudget = {};
     }
     m_FrameLights.clear();
@@ -5540,7 +5209,6 @@ void CLTWorldScene::ComputeModelLighting(const float* p, LTModelDraw::LTModelLig
                            blocked ? "blocked" : "visible");
                 if (blocked)
                 {
-                    ++m_LocalOcclusionBudget.blocked;
                     continue;  // reject both the direct and ambient share of this candidate
                 }
             }
@@ -5784,7 +5452,7 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
     float fSideEye[3] = { 0.0f, 0.0f, 0.0f };
     const bool bSkyModel = IsSkyModel(&M);
     const bool bSkyLayer = bSkyModel && !m_SkySlots.empty() && m_SkySlots.front().m_pModel != &M;
-    const bool glassTrial=fGlassAlpha>0 && (LTGlass::Enabled() || LTGlass::TraceEnabled());
+    const bool glassEnabled=fGlassAlpha>0 && LTGlass::Enabled();
     const bool bOneSided = !bSkyLayer && !m_bRecordingStatic && LTOneSidedWorld() && !IsTwoSidedBrush(M) && LTEyeFromClip(pMVP, fSideEye);
 
     for (size_t nAt = 0; nAt < nDraw; ++nAt)
@@ -5889,26 +5557,12 @@ void CLTWorldScene::DrawModel(const LT3DTarget& t, const float* pMVP,
         // Only the sorted alpha queue opts in; never touch mirrors, sky,
         // static recording, glow/additive overlays, or non-glass textures.
         const LT3DTexture* glassReflection=nullptr;
-        if (glassTrial && !bSkyModel && !m_bRecordingStatic &&
+        if (glassEnabled && !bSkyModel && !m_bRecordingStatic &&
             (!bMirrorModel || m_MirrorOfPoly.count(&po)==0) && !bMirrorLive && !bMirrorFill && !m_bMirrorOverlay &&
             pTex->m_bBlend && sf.m_nTexture<M.m_Textures.size())
         {
             const auto& material=M.m_Textures[sf.m_nTexture];
             glassReflection=GetGlassReflectionTexture(material,pTex,fGlassAlpha);
-            if (LTGlass::TraceEnabled() && LTGlass::IsGlass(material))
-            {
-                static std::set<std::string> seen;
-                if (seen.insert(m_sHazeWorld+"|"+M.m_sName+"|"+material).second)
-                {
-                    const auto* opaque=GetTexture(material);
-                    printf("[GLASS-REFLECT] world=%s model=%s texture=%s linked-env=%d applied=%d opacity=%.3f base-alpha=%.3f texalpha=%d empty=%d\n",
-                           m_sHazeWorld.c_str(),M.m_sName.c_str(),material.c_str(),
-                           int(opaque && opaque->m_pEnvMap),int(glassReflection!=nullptr),
-                           glassReflection?glassReflection->m_fConstAlpha:0.0f,
-                           pTex->m_fConstAlpha,int(pTex->m_bTexAlpha),int(pTex->m_bFullyTransparent));
-                    fflush(stdout);
-                }
-            }
         }
         const bool skipClearBase=bTrans && !bMirrorLive && pTex->m_bFullyTransparent;
         if (skipClearBase && !glassReflection) continue;
@@ -7229,7 +6883,7 @@ void CLTWorldScene::DrawCharacterShadows(const LT3DTarget& t, const float* MVP, 
     if (m_bReflecting) return; // no reflection-pass cost or clip-plane leakage
     const auto& s=m_CharacterShadowSettings;
     const bool ready=LTWorldCollide_ReadyFor(&m_World);
-    unsigned tested=0, receivers=0, triangles=0;
+    unsigned tested=0, triangles=0;
     if (s.Active() && ready && !casters.empty() && Finite3(eye))
     {
         std::stable_sort(casters.begin(),casters.end(),[eye](const Caster& a,const Caster& b){
@@ -7257,7 +6911,6 @@ void CLTWorldScene::DrawCharacterShadows(const LT3DTarget& t, const float* MVP, 
             if (!bucket) continue;
             collide->GatherShadowReceivers(m_World,poly,f.centre,f.normal,f.radius,tris);
             if (tris.empty()) continue;
-            ++receivers;
             const LT3DTexture* tex=CharacterShadowTexture(bucket);
             for (size_t i=0;i+8<tris.size();i+=9)
             {
@@ -7283,19 +6936,7 @@ void CLTWorldScene::DrawCharacterShadows(const LT3DTarget& t, const float* MVP, 
         }
         st.m_nObjTris+=triangles;
     }
-    static const char* trace=getenv("LT_CHARACTER_SHADOW_TRACE");
-    if (trace && strcmp(trace,"1")==0)
-    {
-        static unsigned frame=0;
-        if ((frame++%120)==0)
-        {
-            printf("[CHARSHADOW] active=%d draw=%d max=%.1f projected=%d alpha=%.1f offset=%.3f collision=%d eligible=%zu tested=%u receivers=%u triangles=%u backend=%s\n",
-                   int(s.Active()),int(s.draw),s.maxModelShadows,int(s.projected),
-                   s.alpha,s.offset,int(ready),casters.size(),tested,receivers,triangles,
-                   sink?"GPU":"CPU");
-            fflush(stdout);
-        }
-    }
+
 }
 
 // ----------------------------------------------------------------------- //
@@ -7608,7 +7249,6 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
     // never be looked at. A reflection pass returns at once from this (it
     // never culls), so the state is always the main view's.
     UpdateVisCull(pEye3, pXform);
-    TraceWorldPick(pEye3, pAt3, pXform, "software");
 
     // ---- pass 0: MIRRORS (HANDOVER 5de) ---------------------------------- //
     //
@@ -8337,7 +7977,7 @@ CLTWorldScene::Stats CLTWorldScene::Render(unsigned char* pRGBA, float* pDepth,
         const bool bObjAlpha=ModelObjectAlpha(M,pXform,&fObjAlpha);
         std::vector<const LT3DTexture*> btex(M.m_Textures.size(),nullptr);
         for (size_t k=0;k<M.m_Textures.size();++k)
-            btex[k]=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetHazeBlendTexture(M.m_Textures[k],"world-alpha");
+            btex[k]=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetTexture(M.m_Textures[k],true);
         float Local[16],ModelMVP[16];
         const float* pUse=LTIsMainWorldBSP(M)?MVP:MVPBias;
         for (int k=0;k<3;++k) m_EnvEye[k]=pEye3[k];

@@ -120,7 +120,6 @@ compensated opacity. Settings for A/B tests:
 - `LT_HARBOR_SMOKE_SCALE=1.25` (range 0.5–2)
 - `LT_LEGACY_HARBOR_SMOKE=1` restores the previous gray smoke behavior.
 - `LT_LEGACY_UNITY_CULL=1` restores previous logo culling.
-- `LT_SMOKETRACE=1` logs the chosen smoke parameters.
 
 These changes do not globally retune snow or shower steam. Particle timing
 and both sides of the lobby brushes have asset-free regression tests.

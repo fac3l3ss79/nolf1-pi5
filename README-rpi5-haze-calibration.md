@@ -33,7 +33,6 @@ by these defaults.
 | LT_HAZE_ROOM_DETAIL | 0.65 | Indoor detail mix (0..1) |
 | LT_HAZE_ROOM_SOFTEN | 5 | Broad filter level (0..6, limited by texture size) |
 | LT_HAZE_ROOM_ALPHA | 0.65 | Texture opacity multiplier (0..1) |
-| LT_HAZE_ROOM_TRACE | off | Set 1 for room calibration, grid and motion diagnostics |
 
 Higher contrast increases the difference between denser and thinner
 patches instead of increasing the whole room's opacity. The UV pan
@@ -42,46 +41,12 @@ small deforming offset. This is a calibrated rendering approximation,
 not a verified original LithTech rate convention. Motion respects
 LT_NOSPRANIM.
 
-To compare with the pre-calibration renderer (with no generic selectors):
-
-```bash
-env -u LT_HAZE_TEXTURES LT_HAZE_ROOM=0 \
-  ./run-rpi5.sh "$HOME/Jogos/No One Lives Forever"
-```
-
-To inspect the final defaults, with any earlier trial overrides removed:
-
-```bash
-env -u LT_HAZE_TEXTURES -u LT_HAZE_ROOM -u LT_HAZE_ROOM_DYNAMIC \
-  -u LT_HAZE_ROOM_CONTRAST -u LT_HAZE_ROOM_DIRECTION -u LT_HAZE_ROOM_MOTION \
-  -u LT_HAZE_ROOM_DETAIL -u LT_HAZE_ROOM_SOFTEN -u LT_HAZE_ROOM_ALPHA \
-  LT_HAZE_ROOM_TRACE=1 \
-  ./run-rpi5.sh "$HOME/Jogos/No One Lives Forever" 2>&1 | tee "$HOME/nolf-haze-defaults.log"
-grep -E 'client entering|\[HAZE-ROOM\]|\[HAZE-DETAIL\]|\[HAZE-MOTION\]' "$HOME/nolf-haze-defaults.log"
-```
-
-The room detail trace should show contrast=1.80 and the motion trace
-direction=-1. Neither diagnostic is printed in normal play.
-LT_HAZE_ROOM_DYNAMIC=0 reproduces S3 for the smoke grid; LT_HAZE_ROOM_DIRECTION=1 and
-LT_HAZE_ROOM_CONTRAST=1.35 reproduce S4 with the dynamic path active.
+The room correction is enabled by default; restart after changing any optional tuning setting.
 
 ## Training pool
 
 The water grid no longer participates in room-haze comparisons. The
 validated water correction is permanent and independent of smoke settings.
-
-## Optional generic haze diagnostics (S1/S2)
-
-The generic texture selector remains opt-in: unset LT_HAZE_TEXTURES for
-normal play. It matches case-insensitive partial source/frame paths, with
-optional LT_HAZE_WORLD filtering. It filters source-over textures only,
-including resolved .spr frames; animated BSP material aliases are not
-modified. Do not select all smoke or water textures globally for normal
-gameplay. LT_HAZE_SOFTEN=0 and LT_HAZE_ALPHA=1 produce an identity comparison.
-LT_HAZE_TRACE=1 reports selected textures and submitted sprite/particle draws
-(including large/small classification). LT_PGTRACE=1 reports PolyGrid draws.
-The original generic defaults (soften 3, opacity 0.65) apply only when
-explicit generic selectors are provided.
 
 ## Asset-free regression checks
 

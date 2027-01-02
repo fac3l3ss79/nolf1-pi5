@@ -16,8 +16,7 @@ geometry and opacity calculations.
 
 Start with the usual game command: the shadow feature is enabled by
 default (unset or empty `LT_CHARACTER_SHADOWS`, or value `1`).
-Optionally add `LT_CHARACTER_SHADOW_TRACE=1` for one diagnostic every 120
-main-camera passes. Use `LT_CHARACTER_SHADOWS=0` to skip the shadow pass
+Use `LT_CHARACTER_SHADOWS=0` to skip the shadow pass
 and startup configuration recovery; the cinematic state fix remains in place.
 
 Choose **Circular** in the game's Advanced Display shadow setting. Existing
@@ -30,10 +29,6 @@ are sampled live. MaxModelShadows below 1 disables this pass; this includes
 cinematics. ModelShadowProj is acknowledged but uses circular fallback in this
 stage. Stages 8 and 8B are now enabled by default following Pi 5 gameplay
 validation of the opt-in path.
-
-The trace reports active/draw/max/projected/alpha/offset, collision readiness,
-eligible actors, ray tests, accepted receiver footprints and emitted triangles.
-It reports geometry submission, not the number of GPU pixels visible.
 
 ## Behaviour and scope
 

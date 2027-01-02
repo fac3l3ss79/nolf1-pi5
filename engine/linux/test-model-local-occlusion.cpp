@@ -40,10 +40,10 @@ int main(int argc, char** argv)
     Budget budget;
     unsigned per = 0;
     for (unsigned i=0;i<kMaxPerModel;++i) assert(budget.Take(per));
-    assert(!budget.Take(per) && budget.skipped==1);
+    assert(!budget.Take(per));
     for (unsigned i=kMaxPerModel;i<kMaxPerFrame;++i) { per=0; assert(budget.Take(per)); }
     per=0;
-    assert(!budget.Take(per) && budget.tested==kMaxPerFrame && budget.skipped==2);
+    assert(!budget.Take(per) && budget.tested==kMaxPerFrame);
 
     const float eye[]={0,0,0}, lamp[]={100,0,0};
     float a[3], b[3];

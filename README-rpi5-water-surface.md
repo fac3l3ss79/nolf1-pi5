@@ -19,8 +19,7 @@ and no depth write.
 The Pi trace confirmed object alpha 0.400, draw alpha 0.761, texture
 coverage 178..224 (mean 203.3/255), active heights/UV motion, and the GPU
 path on both sides of the water surface. All water-specific environment
-overrides and the legacy water-as-smoke comparison are removed. A single
-confirmation per world load replaces the temporary water diagnostic logs.
+overrides and the legacy water-as-smoke comparison are removed. The temporary runtime diagnostic logs have also been removed.
 No extra draw pass, mesh subdivision or per-frame texture upload is added.
 If the installed texture cannot be resolved, the usual texture path remains
 the safety fallback. Other water grids, the indoor smoke correction,
@@ -28,8 +27,7 @@ glass reflections and non-Linux rendering are unchanged.
 
 Run normally:
 ```sh
-./run-rpi5.sh "$HOME/Jogos/No One Lives Forever" 2>&1 | tee "$HOME/nolf-water-default.log"
-grep -F '[WATER] permanent' "$HOME/nolf-water-default.log"
+./run-rpi5.sh "$HOME/Jogos/No One Lives Forever"
 ```
 
 Tests (no game installation needed):

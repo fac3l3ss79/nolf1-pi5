@@ -589,7 +589,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             }
             if (!HasBlendedSurface(pre[i])) continue;
             for (size_t k = 0; k < pre[i].m_Textures.size(); ++k)
-                GetHazeBlendTexture(pre[i].m_Textures[k],"world-alpha");
+                GetTexture(pre[i].m_Textures[k],true);
         }
 
         // ⚠️ AND THE SPRITE VARIANTS, for exactly the same reason. A sprite's
@@ -602,7 +602,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         {
             LTSpriteDraw sd;
             if (ResolveObjectSprite(i, sd))
-                GetSpriteTexture(sd.m_sSprite, sd.m_fAlpha, sd.m_nBlendOp,sd.m_sSpriteSource);
+                GetSpriteTexture(sd.m_sSprite, sd.m_fAlpha, sd.m_nBlendOp);
         }
         // ...and the game's run-time sprites, for the same reason.
         if (pDyn)
@@ -610,7 +610,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
             {
                 LTDynamicSprite sp;
                 if (pDyn->GetSprite(i, sp))
-                    GetSpriteTexture(sp.m_Draw.m_sSprite, sp.m_Draw.m_fAlpha, sp.m_Draw.m_nBlendOp,sp.m_Draw.m_sSpriteSource);
+                    GetSpriteTexture(sp.m_Draw.m_sSprite, sp.m_Draw.m_fAlpha, sp.m_Draw.m_nBlendOp);
             }
         // ...and every alpha step of every particle texture (5dh), for the
         // same reason again: a particle fades through them frame by frame.
@@ -732,7 +732,6 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
     // rule: BEFORE the mirrors, which drop one the leaf cannot see (5fk). A
     // reflection pass returns at once from this (it never culls).
     UpdateVisCull(pEye3, pXform);
-    TraceWorldPick(pEye3, pAt3, pXform, "GPU");
 
     // ---- pass 0: MIRRORS (HANDOVER 5de) -------------------------------- //
     //
@@ -1874,7 +1873,7 @@ bool CLTWorldScene::RenderMetalInto(bool bOffscreen, unsigned char* pRGBA,
         std::vector<const LT3DTexture*> btex(M.m_Textures.size(),nullptr);
         for (size_t k=0;k<M.m_Textures.size();++k)
         {
-            const auto* t=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetHazeBlendTexture(M.m_Textures[k],"world-alpha");
+            const auto* t=bObjAlpha?GetObjectAlphaTexture(M.m_Textures[k],fObjAlpha):GetTexture(M.m_Textures[k],true);
             btex[k]=t;
             if (bObjAlpha && tint.glow)
             {
